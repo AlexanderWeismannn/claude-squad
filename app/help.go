@@ -62,6 +62,7 @@ func (h helpTypeGeneral) toContent() string {
 		lipgloss.JoinVertical(lipgloss.Left, ui.BadgeLegend()...),
 		"",
 		headerStyle.Render("Other:"),
+		keyStyle.Render("t")+descStyle.Render("         - Change the colour theme (previews as you move)"),
 		keyStyle.Render("tab")+descStyle.Render("       - Switch between preview, diff, and terminal tabs"),
 		keyStyle.Render("shift-↓/↑")+descStyle.Render(" - Scroll in preview/diff/terminal view"),
 		keyStyle.Render("q")+descStyle.Render("         - Quit the application"),

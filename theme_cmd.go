@@ -225,27 +225,20 @@ func listThemes(out io.Writer) error {
 		active = "default"
 	}
 
-	// Restored afterwards so listing does not leave the process on the last
-	// theme it drew, which would be wrong for anything that renders after it.
-	before := theme.Current()
-	defer theme.Set(before)
-
+	// Each row is drawn in its own palette without installing it, so listing has
+	// no side effect on the palette the process is using.
 	for _, name := range theme.Names() {
 		palette, _ := theme.Builtin(name)
-		theme.Set(palette)
 
 		marker := "  "
 		if name == active {
 			marker = "→ "
 		}
-		var swatch strings.Builder
-		for _, role := range theme.Roles {
-			swatch.WriteString(lipgloss.NewStyle().Background(theme.Color(role)).Render("  "))
-		}
-		fmt.Fprintf(out, "%s%s %s\n", marker, accented(fmt.Sprintf("%-11s", name)), swatch.String())
+		label := lipgloss.NewStyle().Bold(true).
+			Foreground(palette.Color(theme.Accent)).Render(fmt.Sprintf("%-11s", name))
+		fmt.Fprintf(out, "%s%s %s\n", marker, label, theme.Swatch(palette))
 	}
 
-	theme.Set(before)
 	fmt.Fprintf(out, "\n  cs theme use <name>            switch theme\n")
 	fmt.Fprintf(out, "  cs theme set <role> <colour>  override one colour\n")
 	fmt.Fprintf(out, "  cs theme show                 what is in use now\n")

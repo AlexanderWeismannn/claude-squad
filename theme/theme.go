@@ -157,15 +157,38 @@ func Set(p Palette) {
 // Current returns a copy of the palette in use.
 func Current() Palette { return current.clone() }
 
-// Color returns a role's colour, ready to hand to lipgloss.
+// Color returns one of this palette's colours, ready to hand to lipgloss.
 //
 // An unknown role resolves to the default palette's value rather than to nothing:
 // a missing colour renders as the terminal default, which for a background role
 // means an invisible row.
-func Color(role Role) lipgloss.TerminalColor {
-	pair, ok := current[role]
+//
+// A method as well as the package function below, so a caller can draw in a
+// palette it is not using — the theme picker previews every theme's colours side
+// by side, and installing each one in turn to render a swatch would mean
+// mutating global state from inside a render.
+func (p Palette) Color(role Role) lipgloss.TerminalColor {
+	pair, ok := p[role]
 	if !ok {
 		pair = Default[role]
 	}
 	return lipgloss.AdaptiveColor{Light: pair.Light, Dark: pair.Dark}
+}
+
+// Color returns a role's colour from the palette in use.
+func Color(role Role) lipgloss.TerminalColor {
+	return current.Color(role)
+}
+
+// Swatch renders a palette as a row of colour blocks, in the order of Roles.
+//
+// Shared by the CLI listing and the in-app picker so the two cannot come to show
+// different things, and defined here because it is the one piece of rendering
+// that belongs to a palette rather than to a screen.
+func Swatch(p Palette) string {
+	var out strings.Builder
+	for _, role := range Roles {
+		out.WriteString(lipgloss.NewStyle().Background(p.Color(role)).Render("  "))
+	}
+	return out.String()
 }

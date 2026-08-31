@@ -7,6 +7,7 @@ import (
 	"claude-squad/session"
 	"claude-squad/session/ci"
 	"claude-squad/session/git"
+	"claude-squad/theme"
 	"claude-squad/ui"
 	"claude-squad/ui/overlay"
 	"context"
@@ -47,6 +48,8 @@ const (
 	stateHelp
 	// stateConfirm is the state when a confirmation modal is displayed.
 	stateConfirm
+	// stateTheme is the state when the colour theme picker is open.
+	stateTheme
 )
 
 type home struct {
@@ -102,6 +105,12 @@ type home struct {
 	textOverlay *overlay.TextOverlay
 	// confirmationOverlay displays confirmation modals
 	confirmationOverlay *overlay.ConfirmationOverlay
+
+	// themePicker is open only in stateTheme. themeBeforePicker is the palette
+	// that was in use when it opened, kept here rather than in the picker so
+	// cancelling restores it from the one place that installed it.
+	themePicker       *overlay.ThemePicker
+	themeBeforePicker theme.Palette
 }
 
 func newHome(ctx context.Context, program string, autoYes bool) *home {
@@ -360,7 +369,10 @@ func (m *home) handleMenuHighlighting(msg tea.KeyMsg) (cmd tea.Cmd, returnEarly 
 		m.keySent = false
 		return nil, false
 	}
-	if m.state == statePrompt || m.state == stateHelp || m.state == stateConfirm {
+	// The overlays own every key while they are open; highlighting a menu entry
+	// underneath one, and re-sending the key to do it, is both invisible and a
+	// second delivery of a keypress the overlay already handled.
+	if m.state == statePrompt || m.state == stateHelp || m.state == stateConfirm || m.state == stateTheme {
 		return nil, false
 	}
 	// If it's in the global keymap, we should try to highlight it.
@@ -395,6 +407,10 @@ func (m *home) handleKeyPress(msg tea.KeyMsg) (mod tea.Model, cmd tea.Cmd) {
 
 	if m.state == stateHelp {
 		return m.handleHelpState(msg)
+	}
+
+	if m.state == stateTheme {
+		return m.handleThemeState(msg)
 	}
 
 	if m.state == stateNew {
@@ -809,6 +825,11 @@ func (m *home) handleKeyPress(msg tea.KeyMsg) (mod tea.Model, cmd tea.Cmd) {
 			m.instanceChanged()
 		})
 		return m, nil
+	case keys.KeyTheme:
+		m.themeBeforePicker = theme.Current()
+		m.themePicker = overlay.NewThemePicker(m.appConfig.Theme)
+		m.state = stateTheme
+		return m, nil
 	case keys.KeyOpenPR:
 		selected := m.list.GetSelectedInstance()
 		if selected == nil || selected.Status == session.Loading {
@@ -1184,6 +1205,12 @@ func (m *home) View() string {
 			log.ErrorLog.Printf("text overlay is nil")
 		}
 		return overlay.PlaceOverlay(0, 0, m.textOverlay.Render(), mainView, true, true)
+	} else if m.state == stateTheme {
+		if m.themePicker == nil {
+			log.ErrorLog.Printf("theme picker is nil")
+			return mainView
+		}
+		return overlay.PlaceOverlay(0, 0, m.themePicker.Render(), mainView, true, true)
 	} else if m.state == stateConfirm {
 		if m.confirmationOverlay == nil {
 			log.ErrorLog.Printf("confirmation overlay is nil")
@@ -1192,6 +1219,69 @@ func (m *home) View() string {
 	}
 
 	return mainView
+}
+
+// handleThemeState drives the theme picker: every move installs the highlighted
+// palette so the interface behind the overlay is the preview, enter keeps it, and
+// escape puts back what was there.
+func (m *home) handleThemeState(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	// ctrl+c is cancel here rather than quit, matching the other overlays: the
+	// picker has changed what the user is looking at, and leaving cs in a theme
+	// they were only previewing would be a surprising way to exit.
+	if msg.String() == "ctrl+c" {
+		return m, m.closeThemePicker(true)
+	}
+
+	switch m.themePicker.HandleKeyPress(msg) {
+	case overlay.PickerPreview:
+		m.previewTheme(m.themePicker.Selected())
+		return m, nil
+	case overlay.PickerCancel:
+		return m, m.closeThemePicker(true)
+	case overlay.PickerConfirm:
+		selected := m.themePicker.Selected()
+		changed := m.themePicker.Changed()
+		cmd := m.closeThemePicker(false)
+		if !changed {
+			return m, cmd
+		}
+		// The palette is already installed by the preview, so a failed write
+		// leaves the interface showing a theme the config does not have. That is
+		// the right way round: the user sees what they chose and is told it could
+		// not be saved, rather than having their choice silently reverted.
+		m.appConfig.Theme = selected
+		if err := config.UpdateConfigFile(map[string]any{"theme": selected}); err != nil {
+			return m, tea.Batch(cmd, m.handleError(fmt.Errorf("theme applied, but not saved: %w", err)))
+		}
+		return m, cmd
+	}
+	return m, nil
+}
+
+// previewTheme installs a theme together with the user's own colour overrides,
+// so the preview is what they will actually get rather than the theme's own
+// values for roles they have replaced.
+func (m *home) previewTheme(name string) {
+	palette, _ := theme.Resolve(name, m.appConfig.Colors)
+	theme.Set(palette)
+}
+
+// closeThemePicker leaves the picker, restoring the previous palette when the
+// choice was abandoned.
+func (m *home) closeThemePicker(restore bool) tea.Cmd {
+	if restore && m.themeBeforePicker != nil {
+		theme.Set(m.themeBeforePicker)
+	}
+	m.themePicker = nil
+	m.themeBeforePicker = nil
+	m.state = stateDefault
+	return tea.Sequence(
+		tea.WindowSize(),
+		func() tea.Msg {
+			m.menu.SetState(ui.StateDefault)
+			return nil
+		},
+	)
 }
 
 // ciStatusFor returns the cached CI verdict for an instance's branch. The lookup

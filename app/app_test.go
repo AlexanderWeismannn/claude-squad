@@ -4,6 +4,7 @@ import (
 	"claude-squad/config"
 	"claude-squad/log"
 	"claude-squad/session"
+	"claude-squad/theme"
 	"claude-squad/ui"
 	"claude-squad/ui/overlay"
 	"context"
@@ -508,5 +509,66 @@ func TestTitleForBranch(t *testing.T) {
 		title, err := titleForBranch("TASK-5636-Vis-6", existing("other"))
 		require.NoError(t, err)
 		require.Equal(t, "TASK-5636-Vis-6", title)
+	})
+}
+
+// Cancelling has to put back the palette that was in use, and it is the app that
+// installs previews, so it is the app that must restore. A picker that both
+// previewed and remembered would have to get this right in every exit path.
+func TestThemePickerPreviewAndRestore(t *testing.T) {
+	original, _ := theme.Builtin("default")
+	theme.Set(original)
+	t.Cleanup(func() { theme.Set(original) })
+
+	h := &home{
+		ctx:       context.Background(),
+		state:     stateDefault,
+		appConfig: config.DefaultConfig(),
+		menu:      ui.NewMenu(),
+	}
+
+	t.Run("cancel restores what was in use", func(t *testing.T) {
+		theme.Set(original)
+		h.themeBeforePicker = theme.Current()
+		h.themePicker = overlay.NewThemePicker("default")
+
+		h.previewTheme("dracula")
+		dracula, _ := theme.Builtin("dracula")
+		require.Equal(t, dracula[theme.Accent], theme.Current()[theme.Accent],
+			"the preview did not reach the palette")
+
+		h.closeThemePicker(true)
+		require.Equal(t, original[theme.Accent], theme.Current()[theme.Accent])
+		require.Nil(t, h.themePicker)
+		require.Equal(t, stateDefault, h.state)
+	})
+
+	t.Run("keeping leaves the previewed palette installed", func(t *testing.T) {
+		theme.Set(original)
+		h.themeBeforePicker = theme.Current()
+		h.themePicker = overlay.NewThemePicker("default")
+
+		h.previewTheme("gruvbox")
+		h.closeThemePicker(false)
+
+		gruvbox, _ := theme.Builtin("gruvbox")
+		require.Equal(t, gruvbox[theme.Accent], theme.Current()[theme.Accent])
+	})
+
+	t.Run("a preview keeps the user's own overrides", func(t *testing.T) {
+		// Otherwise the preview shows the theme's value for a role the user has
+		// replaced, and confirming would change the interface again afterwards.
+		theme.Set(original)
+		h.appConfig.Colors = map[string]theme.Pair{
+			"accent": {Light: "#ff0000", Dark: "#ff0000"},
+		}
+		t.Cleanup(func() { h.appConfig.Colors = nil })
+
+		h.previewTheme("dracula")
+		require.Equal(t, theme.Pair{Light: "#ff0000", Dark: "#ff0000"}, theme.Current()[theme.Accent])
+
+		dracula, _ := theme.Builtin("dracula")
+		require.Equal(t, dracula[theme.Success], theme.Current()[theme.Success],
+			"roles the user has not overridden should still come from the theme")
 	})
 }

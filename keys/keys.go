@@ -36,6 +36,7 @@ const (
 	KeyPrompt // New key for entering a prompt
 	KeyHelp   // Key for showing help screen
 	KeyOpenPR // Key for opening the selected session's pull request in a browser
+	KeyTheme  // Key for opening the colour theme picker
 
 	// Diff keybindings
 	KeyShiftUp
@@ -66,6 +67,7 @@ var GlobalKeyStringsMap = map[string]KeyName{
 	"c":          KeyCheckout,
 	"r":          KeyResume,
 	"g":          KeyOpenPR,
+	"t":          KeyTheme,
 	"p":          KeySubmit,
 	"?":          KeyHelp,
 }
@@ -131,6 +133,10 @@ var GlobalkeyBindings = map[KeyName]key.Binding{
 	KeyOpenPR: key.NewBinding(
 		key.WithKeys("g"),
 		key.WithHelp("g", "open PR"),
+	),
+	KeyTheme: key.NewBinding(
+		key.WithKeys("t"),
+		key.WithHelp("t", "theme"),
 	),
 
 	KeyMoveUp: key.NewBinding(

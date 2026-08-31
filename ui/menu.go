@@ -65,7 +65,7 @@ type Menu struct {
 	keyDown keys.KeyName
 }
 
-var defaultMenuOptions = []keys.KeyName{keys.KeyNew, keys.KeyPrompt, keys.KeyHelp, keys.KeyQuit}
+var defaultMenuOptions = []keys.KeyName{keys.KeyNew, keys.KeyPrompt, keys.KeyTheme, keys.KeyHelp, keys.KeyQuit}
 
 // Both overlay menus used to advertise nothing but "enter submit name", which on
 // the prompt overlay is not even true -- enter submits only from the button, and
@@ -154,8 +154,8 @@ func (m *Menu) setOptions(options []keys.KeyName, groups []menuGroup, actionGrou
 func (m *Menu) addInstanceOptions() {
 	// Loading instances only get minimal options
 	if m.instance != nil && m.instance.Status == session.Loading {
-		m.setOptions([]keys.KeyName{keys.KeyNew, keys.KeyHelp, keys.KeyQuit},
-			[]menuGroup{{0, 1}, {1, 3}}, -1)
+		m.setOptions([]keys.KeyName{keys.KeyNew, keys.KeyTheme, keys.KeyHelp, keys.KeyQuit},
+			[]menuGroup{{0, 1}, {1, 4}}, -1)
 		return
 	}
 
@@ -189,7 +189,7 @@ func (m *Menu) addInstanceOptions() {
 	}
 
 	// System group
-	systemGroup := []keys.KeyName{keys.KeyTab, keys.KeyHelp, keys.KeyQuit}
+	systemGroup := []keys.KeyName{keys.KeyTab, keys.KeyTheme, keys.KeyHelp, keys.KeyQuit}
 
 	actionStart := len(options)
 	options = append(options, actionGroup...)
