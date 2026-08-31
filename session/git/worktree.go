@@ -46,7 +46,7 @@ func NewGitWorktreeFromStorage(repoPath string, worktreePath string, sessionName
 }
 
 // resolveWorktreePaths resolves the repo root and generates a unique worktree path for the given branch name.
-func resolveWorktreePaths(repoPath string, branchName string) (resolvedRepo string, worktreePath string, err error) {
+func resolveWorktreePaths(repoPath string, branchName string, preserveCase bool) (resolvedRepo string, worktreePath string, err error) {
 	absPath, err := filepath.Abs(repoPath)
 	if err != nil {
 		log.ErrorLog.Printf("git worktree path abs error, falling back to repoPath %s: %s", repoPath, err)
@@ -63,7 +63,7 @@ func resolveWorktreePaths(repoPath string, branchName string) (resolvedRepo stri
 		return "", "", err
 	}
 
-	worktreePath = filepath.Join(worktreeDir, sanitizeBranchName(branchName))
+	worktreePath = filepath.Join(worktreeDir, sanitizeBranchName(branchName, preserveCase))
 	worktreePath = worktreePath + "_" + fmt.Sprintf("%x", time.Now().UnixNano())
 
 	return resolvedRepo, worktreePath, nil
@@ -75,9 +75,9 @@ func NewGitWorktree(repoPath string, sessionName string) (tree *GitWorktree, bra
 	branchName := fmt.Sprintf("%s%s", cfg.BranchPrefix, sessionName)
 	// Sanitize the final branch name to handle invalid characters from any source
 	// (e.g., backslashes from Windows domain usernames like DOMAIN\user)
-	branchName = sanitizeBranchName(branchName)
+	branchName = sanitizeBranchName(branchName, cfg.PreserveBranchCase)
 
-	repoPath, worktreePath, err := resolveWorktreePaths(repoPath, branchName)
+	repoPath, worktreePath, err := resolveWorktreePaths(repoPath, branchName, cfg.PreserveBranchCase)
 	if err != nil {
 		return nil, "", err
 	}
@@ -93,7 +93,10 @@ func NewGitWorktree(repoPath string, sessionName string) (tree *GitWorktree, bra
 // NewGitWorktreeFromBranch creates a new GitWorktree that uses an existing branch.
 // The branch will not be deleted on cleanup.
 func NewGitWorktreeFromBranch(repoPath string, branchName string, sessionName string) (*GitWorktree, error) {
-	repoPath, worktreePath, err := resolveWorktreePaths(repoPath, branchName)
+	// The branch already exists and is used verbatim; the flag only affects the
+	// worktree directory name derived from it.
+	cfg := config.LoadConfig()
+	repoPath, worktreePath, err := resolveWorktreePaths(repoPath, branchName, cfg.PreserveBranchCase)
 	if err != nil {
 		return nil, err
 	}

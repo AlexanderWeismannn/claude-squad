@@ -44,6 +44,11 @@ type Config struct {
 	BranchPrefix string `json:"branch_prefix"`
 	// Profiles is a list of named program profiles.
 	Profiles []Profile `json:"profiles,omitempty"`
+	// PreserveBranchCase keeps the case of a new session's branch name instead of
+	// lower-casing it. Off by default: two sessions differing only in case would
+	// produce two branches a case-insensitive filesystem cannot hold at once, since
+	// git stores refs as files.
+	PreserveBranchCase bool `json:"preserve_branch_case,omitempty"`
 	// GitHubCIStatus controls the CI status badge shown next to each branch in
 	// the instance list. Nil means enabled: the badge is opt-out, and every config
 	// written before the feature existed has no such key, so nil must not read as

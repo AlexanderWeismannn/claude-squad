@@ -6,9 +6,10 @@ import (
 
 func TestSanitizeBranchName(t *testing.T) {
 	tests := []struct {
-		name     string
-		input    string
-		expected string
+		name         string
+		input        string
+		preserveCase bool
+		expected     string
 	}{
 		{
 			name:     "simple lowercase string",
@@ -60,13 +61,31 @@ func TestSanitizeBranchName(t *testing.T) {
 			input:    "USER/Feature Branch!@#$%^&*()/v1.0",
 			expected: "user/feature-branch/v1.0",
 		},
+		{
+			name:         "preserving case keeps an upper-case prefix",
+			input:        "TASK-5636-Vis-6",
+			preserveCase: true,
+			expected:     "TASK-5636-Vis-6",
+		},
+		{
+			name:         "preserving case still strips disallowed characters",
+			input:        "TASK-1234 Fix The Thing!@#",
+			preserveCase: true,
+			expected:     "TASK-1234-Fix-The-Thing",
+		},
+		{
+			name:         "preserving case still collapses and trims dashes",
+			input:        "-TASK---Foo-",
+			preserveCase: true,
+			expected:     "TASK-Foo",
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := sanitizeBranchName(tt.input)
+			got := sanitizeBranchName(tt.input, tt.preserveCase)
 			if got != tt.expected {
-				t.Errorf("sanitizeBranchName(%q) = %q, want %q", tt.input, got, tt.expected)
+				t.Errorf("sanitizeBranchName(%q, %v) = %q, want %q", tt.input, tt.preserveCase, got, tt.expected)
 			}
 		})
 	}
