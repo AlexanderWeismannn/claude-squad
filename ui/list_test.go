@@ -307,3 +307,15 @@ func TestRenderSelectedRowHasNoUnstyledGaps(t *testing.T) {
 			status.State)
 	}
 }
+
+// The label has to track the branch the worktree really has checked out, or a
+// renamed branch shows the old name beside the new branch's CI verdict — the two
+// halves of the row disagreeing about which branch it is.
+func TestRenderShowsTheResolvedBranch(t *testing.T) {
+	r, inst := newTestRenderer(t, 80, "task-old-name", ci.Status{State: ci.StateSuccess, PRNumber: 4420})
+	inst.SetCurrentBranch("TASK-5636-Vis-6")
+
+	line := branchLineOf(t, r.Render(inst, 1, false, false))
+	require.Contains(t, line, "TASK-5636-Vis-6")
+	require.NotContains(t, line, "task-old-name")
+}

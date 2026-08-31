@@ -258,6 +258,7 @@ func (m *home) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				r.instance.SetDiffStats(r.diffStats)
 			}
 			r.instance.SetCIStatus(r.ciStatus)
+			r.instance.SetCurrentBranch(r.currentBranch)
 		}
 		return m, tickUpdateMetadataCmd(m.snapshotActiveInstances(), m.list.GetSelectedInstance(), m.appConfig.CIStatusEnabled())
 	case tea.MouseMsg:
@@ -910,6 +911,9 @@ type instanceMetaResult struct {
 	hasPrompt bool
 	diffStats *git.DiffStats
 	ciStatus  ci.Status
+	// currentBranch is "" when the worktree's HEAD could not be resolved, which
+	// the instance reads as "keep the recorded name".
+	currentBranch string
 }
 
 // metadataUpdateDoneMsg is sent when the background metadata update completes.
@@ -979,6 +983,9 @@ func tickUpdateMetadataCmd(active []*session.Instance, selected *session.Instanc
 				if ciEnabled {
 					r.ciStatus = ciStatusFor(instance)
 				}
+				// One cheap `git rev-parse` beside the diff this tick already
+				// computes, which is far the more expensive of the two.
+				r.currentBranch = instance.ResolveCurrentBranch()
 			}(idx, inst)
 		}
 		wg.Wait()

@@ -74,3 +74,45 @@ func TestStartRestoresInstanceWhenTmuxSessionSurvives(t *testing.T) {
 	require.Equal(t, Running, instance.Status)
 	require.Equal(t, 1, ptyFactory.calls)
 }
+
+// The row used to be labelled with the branch the session was created with, so a
+// rename or a checkout inside the worktree left it naming something the repo no
+// longer had. Branch itself must not move: every operation the session owns —
+// push, checkout, the branch it deletes on kill — keys on it.
+func TestDisplayBranchPrefersTheResolvedBranch(t *testing.T) {
+	inst, err := NewInstance(InstanceOptions{Title: "session", Path: ".", Program: "echo"})
+	if err != nil {
+		t.Fatalf("NewInstance: %v", err)
+	}
+	inst.Branch = "task-recorded"
+
+	if got := inst.DisplayBranch(); got != "task-recorded" {
+		t.Errorf("with nothing resolved, DisplayBranch() = %q, want the recorded name", got)
+	}
+
+	inst.SetCurrentBranch("TASK-5636-Vis-6")
+	if got := inst.DisplayBranch(); got != "TASK-5636-Vis-6" {
+		t.Errorf("DisplayBranch() = %q, want the resolved branch", got)
+	}
+	if inst.Branch != "task-recorded" {
+		t.Errorf("Branch = %q, want it left alone — operations key on it", inst.Branch)
+	}
+
+	// "" is what an unresolvable HEAD reports (detached, worktree gone, never
+	// started). It must fall back rather than blank the row's identity.
+	inst.SetCurrentBranch("")
+	if got := inst.DisplayBranch(); got != "task-recorded" {
+		t.Errorf("after an unresolvable HEAD, DisplayBranch() = %q, want the recorded name", got)
+	}
+}
+
+// An instance that never started has no worktree to read a HEAD from.
+func TestResolveCurrentBranchOnAnUnstartedInstance(t *testing.T) {
+	inst, err := NewInstance(InstanceOptions{Title: "session", Path: ".", Program: "echo"})
+	if err != nil {
+		t.Fatalf("NewInstance: %v", err)
+	}
+	if got := inst.ResolveCurrentBranch(); got != "" {
+		t.Errorf("ResolveCurrentBranch() = %q, want \"\"", got)
+	}
+}

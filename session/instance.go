@@ -62,6 +62,13 @@ type Instance struct {
 	// and a fresh one arrives within a tick or two of startup.
 	ciStatus ci.Status
 
+	// currentBranch is the branch the worktree actually has checked out, which is
+	// not always Branch: renaming a branch, or checking out another one, from
+	// inside a worktree is ordinary. Display-only, and deliberately not persisted
+	// — it is re-resolved a tick after startup, and a stale value would outrank
+	// the recorded name it exists to correct.
+	currentBranch string
+
 	// selectedBranch is the existing branch to start on (empty = new branch from HEAD)
 	selectedBranch string
 
@@ -643,6 +650,44 @@ func (i *Instance) SetCIStatus(status ci.Status) {
 // GetCIStatus returns the last known CI verdict for this instance's branch.
 func (i *Instance) GetCIStatus() ci.Status {
 	return i.ciStatus
+}
+
+// SetCurrentBranch records the branch the worktree has checked out. Should be
+// called from the main event loop to avoid data races with View.
+func (i *Instance) SetCurrentBranch(branch string) {
+	i.currentBranch = branch
+}
+
+// ResolveCurrentBranch reads the worktree's HEAD. Returns "" when there is no
+// answer — a detached HEAD, a worktree that has gone away, or an instance that
+// never started — which the caller reads as "keep using the recorded name".
+//
+// Safe to call off the main thread: it touches no instance state.
+func (i *Instance) ResolveCurrentBranch() string {
+	if !i.started || i.gitWorktree == nil {
+		return ""
+	}
+	branch, err := git.CurrentBranch(i.gitWorktree.GetWorktreePath())
+	if err != nil {
+		return ""
+	}
+	return branch
+}
+
+// DisplayBranch is the branch name to show for this instance: the one the
+// worktree actually has checked out, falling back to the name the session was
+// created with.
+//
+// The two differ after a rename or a checkout inside the worktree, and the
+// recorded name is then a branch that may not exist any more — so the row was
+// labelling work with a name nothing else in the repo, or on GitHub, would
+// recognise. This is display only: Branch stays the name every operation uses,
+// because that is what the session owns and is responsible for cleaning up.
+func (i *Instance) DisplayBranch() string {
+	if i.currentBranch != "" {
+		return i.currentBranch
+	}
+	return i.Branch
 }
 
 // SendPrompt sends a prompt to the tmux session

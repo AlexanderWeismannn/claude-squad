@@ -317,7 +317,9 @@ func (r *InstanceRenderer) Render(i *session.Instance, idx int, selected bool, h
 	// Use fixed width for diff stats to avoid layout issues
 	remainingWidth -= diffWidth
 
-	branch := i.Branch
+	// The branch the worktree actually has checked out, not the one the session
+	// was created with — see Instance.DisplayBranch.
+	branch := i.DisplayBranch()
 	if i.Started() && hasMultipleRepos {
 		repoName, err := i.RepoName()
 		if err != nil {
