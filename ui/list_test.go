@@ -145,12 +145,84 @@ func TestRenderCIBadge(t *testing.T) {
 			status: ci.Status{State: ci.StateClosed, PRNumber: 4418},
 			want:   ciClosedIcon + " closed",
 		},
+		{
+			name:   "a conflicting branch is marked even while green",
+			status: ci.Status{State: ci.StateSuccess, PRNumber: 4406, Passed: 7, Mergeable: ci.MergeConflicting},
+			want:   ciSuccessIcon + " #4406 " + ciConflictIcon,
+		},
+		{
+			name:   "changes requested is marked",
+			status: ci.Status{State: ci.StateSuccess, PRNumber: 4420, Review: ci.ReviewChangesRequested},
+			want:   ciSuccessIcon + " #4420 " + ciChangesIcon,
+		},
+		{
+			name:   "an approved pull request is marked",
+			status: ci.Status{State: ci.StateSuccess, PRNumber: 4419, Review: ci.ReviewApproved},
+			want:   ciSuccessIcon + " #4419 " + ciApprovedIcon,
+		},
+		{
+			// The two facts are independent, and both need acting on.
+			name:   "a red build and an approval are shown together",
+			status: ci.Status{State: ci.StateFailure, PRNumber: 4419, Review: ci.ReviewApproved},
+			want:   ciFailureIcon + " #4419 " + ciApprovedIcon,
+		},
+		{
+			// Nothing is going to change about a merged PR, so its review verdict
+			// is history -- and the state word leaves no room for a marker anyway.
+			name:   "a merged pull request carries no marker",
+			status: ci.Status{State: ci.StateMerged, PRNumber: 4418, Review: ci.ReviewApproved},
+			want:   ciMergedIcon + " merged",
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			r, inst := newTestRenderer(t, 80, "feature", tt.status)
 			require.Contains(t, branchLineOf(t, r.Render(inst, 1, false, false)), tt.want)
+		})
+	}
+}
+
+// A pull request can be conflicting, unapproved and red all at once, but there
+// is room for one marker. Order it by what has to happen next.
+func TestPRMarkerPrecedence(t *testing.T) {
+	tests := []struct {
+		name   string
+		status ci.Status
+		want   string
+	}{
+		{
+			// A conflict blocks the merge whatever the reviewers said, and is the
+			// author's to fix either way.
+			name:   "a conflict outranks changes requested",
+			status: ci.Status{Mergeable: ci.MergeConflicting, Review: ci.ReviewChangesRequested},
+			want:   ciConflictIcon,
+		},
+		{
+			name:   "a conflict outranks an approval",
+			status: ci.Status{Mergeable: ci.MergeConflicting, Review: ci.ReviewApproved},
+			want:   ciConflictIcon,
+		},
+		{
+			// The normal state of a fresh pull request. A marker on every row would
+			// say nothing.
+			name:   "no review and no conflict earns no marker",
+			status: ci.Status{Mergeable: ci.MergeClean, Review: ci.ReviewNone},
+			want:   "",
+		},
+		{
+			// GitHub answers UNKNOWN for the seconds after a push, which must not
+			// read as a conflict.
+			name:   "unknown mergeability is not a conflict",
+			status: ci.Status{Mergeable: ci.MergeUnknown, Review: ci.ReviewApproved},
+			want:   ciApprovedIcon,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			icon, _ := prMarker(tt.status)
+			require.Equal(t, tt.want, icon)
 		})
 	}
 }
@@ -187,6 +259,11 @@ func TestRenderCIBadgeDoesNotChangeLineWidth(t *testing.T) {
 		{State: ci.StateFailure, PRNumber: 4420},
 		{State: ci.StatePending, PRNumber: 7},
 		{State: ci.StateSuccess, PRNumber: 123456},
+		// The markers are the widest the badge gets, so they are the cases most
+		// likely to push the branch name off the line.
+		{State: ci.StateSuccess, PRNumber: 123456, Mergeable: ci.MergeConflicting},
+		{State: ci.StateFailure, PRNumber: 4420, Review: ci.ReviewChangesRequested},
+		{State: ci.StatePending, PRNumber: 4419, Review: ci.ReviewApproved},
 	}
 
 	for _, width := range []int{20, 30, 40, 60, 80, 120} {

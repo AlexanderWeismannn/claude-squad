@@ -28,6 +28,21 @@ const (
 	ciNoPRIcon    = "–"
 )
 
+// Pull-request markers, shown after the PR number. These describe the pull
+// request rather than its checks: a branch can be entirely green and still
+// unmergeable, and neither fact is visible in the other.
+//
+// All three are deliberately narrow, unambiguous-width characters. The obvious
+// choice for a conflict, U+26A0 WARNING SIGN, is Unicode-ambiguous width and
+// carries an emoji presentation in many fonts: runewidth measures it as one cell
+// while the terminal draws two, which silently desynchronises the width
+// accounting the badge depends on. A bare "!" cannot.
+const (
+	ciConflictIcon = "!"
+	ciChangesIcon  = "✎"
+	ciApprovedIcon = "✔"
+)
+
 var readyStyle = lipgloss.NewStyle().
 	Foreground(lipgloss.AdaptiveColor{Light: "#51bd73", Dark: "#51bd73"})
 
@@ -158,10 +173,34 @@ func visibleBranchWidth(branch string, column int) int {
 	}
 }
 
+// prMarker reports the one pull-request fact worth a character next to the CI
+// verdict, or "" for the ordinary case where there is nothing to say.
+//
+// The three are mutually exclusive and ordered by what has to happen next. A
+// conflict outranks any review verdict because it blocks the merge outright and
+// is the author's to fix either way; an approval is only worth showing once
+// nobody is asking for changes.
+func prMarker(status ci.Status) (icon string, style lipgloss.Style) {
+	switch {
+	case status.Mergeable == ci.MergeConflicting:
+		return ciConflictIcon, removedLinesStyle
+	case status.Review == ci.ReviewChangesRequested:
+		return ciChangesIcon, removedLinesStyle
+	case status.Review == ci.ReviewApproved:
+		return ciApprovedIcon, addedLinesStyle
+	default:
+		return "", lipgloss.Style{}
+	}
+}
+
 // ciBadge renders a branch's CI verdict twice over: plain for width accounting,
 // styled for display. Both are empty when there is nothing to report, which is
 // also what a disabled feature and a not-yet-completed first lookup produce, so
 // the badge appears only once it can say something true.
+//
+// The two halves must stay in step: plain is what the caller subtracts from the
+// branch name's width budget, so any span added to styled has to be added to
+// plain too, or the row overflows its pane.
 func ciBadge(status ci.Status, bg lipgloss.TerminalColor) (plain, styled string) {
 	var icon string
 	var style lipgloss.Style
@@ -176,6 +215,8 @@ func ciBadge(status ci.Status, bg lipgloss.TerminalColor) (plain, styled string)
 	// The three terminal states name themselves instead of showing the PR number.
 	// Nothing is going to change about them, so there is nothing to go and look at;
 	// what matters is the state, and cs documents none of its glyphs anywhere.
+	// They carry no marker either: a merged pull request's review verdict is
+	// history, and a closed one's is moot.
 	case ci.StateMerged:
 		plain = ciMergedIcon + " merged"
 		return plain, ciMergedStyle.Background(bg).Render(plain)
@@ -193,7 +234,17 @@ func ciBadge(status ci.Status, bg lipgloss.TerminalColor) (plain, styled string)
 	if status.PRNumber > 0 {
 		plain = fmt.Sprintf("%s #%d", icon, status.PRNumber)
 	}
-	return plain, style.Background(bg).Render(plain)
+	styled = style.Background(bg).Render(plain)
+
+	// The marker is a separate span because it carries its own colour: a green
+	// approval next to a red cross is the whole point, and one style over both
+	// would have to pick a side.
+	if markerIcon, markerStyle := prMarker(status); markerIcon != "" {
+		plain += " " + markerIcon
+		styled += lipgloss.Style{}.Background(bg).Render(" ") +
+			markerStyle.Background(bg).Render(markerIcon)
+	}
+	return plain, styled
 }
 
 func (r *InstanceRenderer) Render(i *session.Instance, idx int, selected bool, hasMultipleRepos bool) string {

@@ -1,6 +1,9 @@
 package ci
 
-import "testing"
+import (
+	"encoding/json"
+	"testing"
+)
 
 func TestClassify(t *testing.T) {
 	tests := []struct {
@@ -162,5 +165,85 @@ func TestTerminalState(t *testing.T) {
 		if got := terminalState(tt.prState); got != tt.want {
 			t.Errorf("terminalState(%q) = %v, want %v", tt.prState, got, tt.want)
 		}
+	}
+}
+
+// Only an explicit CONFLICTING is a conflict. GitHub computes mergeability
+// asynchronously, so UNKNOWN is the ordinary answer for the seconds after a push
+// -- reading it as a conflict would flash a blocker on every branch just pushed.
+func TestMergeability(t *testing.T) {
+	tests := []struct {
+		value string
+		want  Mergeability
+	}{
+		{"CONFLICTING", MergeConflicting},
+		{"conflicting", MergeConflicting},
+		{"MERGEABLE", MergeClean},
+		{"UNKNOWN", MergeUnknown},
+		{"", MergeUnknown},
+		{"SOMETHING_NEW", MergeUnknown},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.value, func(t *testing.T) {
+			if got := mergeability(tt.value); got != tt.want {
+				t.Errorf("mergeability(%q) = %v, want %v", tt.value, got, tt.want)
+			}
+		})
+	}
+}
+
+// REVIEW_REQUIRED and "" both mean nobody has said anything yet, which is true of
+// every pull request at some point and so earns no marker.
+func TestReviewState(t *testing.T) {
+	tests := []struct {
+		value string
+		want  ReviewState
+	}{
+		{"APPROVED", ReviewApproved},
+		{"CHANGES_REQUESTED", ReviewChangesRequested},
+		{"changes_requested", ReviewChangesRequested},
+		{"REVIEW_REQUIRED", ReviewNone},
+		{"", ReviewNone},
+		{"SOMETHING_NEW", ReviewNone},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.value, func(t *testing.T) {
+			if got := reviewState(tt.value); got != tt.want {
+				t.Errorf("reviewState(%q) = %v, want %v", tt.value, got, tt.want)
+			}
+		})
+	}
+}
+
+// The two pull-request facts ride the same lookup as the checks, so a decoded
+// view has to carry all three or the badge silently loses a marker.
+func TestFetchDecodesPRLevelFacts(t *testing.T) {
+	const payload = `{"number":4406,"state":"OPEN","mergeable":"CONFLICTING",` +
+		`"reviewDecision":"CHANGES_REQUESTED","statusCheckRollup":` +
+		`[{"status":"COMPLETED","conclusion":"SUCCESS"}]}`
+
+	var view prView
+	if err := json.Unmarshal([]byte(payload), &view); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+
+	status := classify(view.StatusCheckRollup)
+	status.PRNumber = view.Number
+	status.Mergeable = mergeability(view.Mergeable)
+	status.Review = reviewState(view.ReviewDecision)
+
+	if status.State != StateSuccess {
+		t.Errorf("State = %v, want StateSuccess", status.State)
+	}
+	if status.PRNumber != 4406 {
+		t.Errorf("PRNumber = %d, want 4406", status.PRNumber)
+	}
+	if status.Mergeable != MergeConflicting {
+		t.Errorf("Mergeable = %v, want MergeConflicting", status.Mergeable)
+	}
+	if status.Review != ReviewChangesRequested {
+		t.Errorf("Review = %v, want ReviewChangesRequested", status.Review)
 	}
 }

@@ -43,6 +43,35 @@ const (
 	StateClosed
 )
 
+// Mergeability is whether a pull request can be merged into its base as it
+// stands. GitHub computes this asynchronously after every push, so a pull
+// request that was only just updated legitimately reports neither answer.
+type Mergeability int
+
+const (
+	// MergeUnknown means GitHub has not answered, or has not answered yet.
+	MergeUnknown Mergeability = iota
+	// MergeClean means the pull request merges without conflict.
+	MergeClean
+	// MergeConflicting means the branch conflicts with its base and cannot be
+	// merged until it is rebased or merged down.
+	MergeConflicting
+)
+
+// ReviewState is the aggregate verdict of a pull request's reviewers.
+type ReviewState int
+
+const (
+	// ReviewNone means nobody has reviewed yet, or a review is not required.
+	// This is the ordinary state of a fresh pull request, so it earns no marker.
+	ReviewNone ReviewState = iota
+	// ReviewApproved means the pull request has an approving review and no
+	// outstanding request for changes.
+	ReviewApproved
+	// ReviewChangesRequested means a reviewer asked for changes.
+	ReviewChangesRequested
+)
+
 // Status is the CI verdict for one branch, plus the counts it was derived from.
 type Status struct {
 	State    State
@@ -50,6 +79,12 @@ type Status struct {
 	Passed   int
 	Failed   int
 	Pending  int
+	// Mergeable and Review describe the pull request rather than its checks.
+	// They come back in the same lookup, so they cost nothing extra, and both
+	// block a merge in ways no check reports: a branch can be green and still
+	// unmergeable.
+	Mergeable Mergeability
+	Review    ReviewState
 	// FetchedAt is when the most recent lookup attempt completed. The zero value
 	// means no attempt has completed yet.
 	FetchedAt time.Time
@@ -164,6 +199,8 @@ type rollupEntry struct {
 type prView struct {
 	Number            int           `json:"number"`
 	State             string        `json:"state"`
+	Mergeable         string        `json:"mergeable"`
+	ReviewDecision    string        `json:"reviewDecision"`
 	StatusCheckRollup []rollupEntry `json:"statusCheckRollup"`
 }
 
@@ -172,7 +209,7 @@ func fetch(repoPath, branch string) (Status, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), fetchTimeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, ghPath, "pr", "view", branch, "--json", "number,state,statusCheckRollup")
+	cmd := exec.CommandContext(ctx, ghPath, "pr", "view", branch, "--json", "number,state,mergeable,reviewDecision,statusCheckRollup")
 	// Run inside the repo so gh resolves the remote itself; this also means a
 	// fork or a non-github remote simply yields an error we swallow.
 	cmd.Dir = repoPath
@@ -205,6 +242,8 @@ func fetch(repoPath, branch string) (Status, error) {
 
 	status := classify(view.StatusCheckRollup)
 	status.PRNumber = view.Number
+	status.Mergeable = mergeability(view.Mergeable)
+	status.Review = reviewState(view.ReviewDecision)
 	status.FetchedAt = time.Now()
 	return status, nil
 }
@@ -224,6 +263,38 @@ func terminalState(prState string) State {
 		return StateClosed
 	default:
 		return StateUnknown
+	}
+}
+
+// mergeability maps GitHub's mergeable field to a verdict.
+//
+// Only an explicit CONFLICTING is treated as a conflict. GitHub computes
+// mergeability asynchronously and reports UNKNOWN in the meantime, which is the
+// normal state for the seconds after a push -- reading that as a conflict would
+// make every branch flash a blocker it does not have.
+func mergeability(value string) Mergeability {
+	switch strings.ToUpper(value) {
+	case "CONFLICTING":
+		return MergeConflicting
+	case "MERGEABLE":
+		return MergeClean
+	default:
+		return MergeUnknown
+	}
+}
+
+// reviewState maps GitHub's reviewDecision to a verdict.
+//
+// REVIEW_REQUIRED and the empty string both mean "nobody has said anything yet",
+// which is true of every pull request at some point and so is not worth a marker.
+func reviewState(value string) ReviewState {
+	switch strings.ToUpper(value) {
+	case "APPROVED":
+		return ReviewApproved
+	case "CHANGES_REQUESTED":
+		return ReviewChangesRequested
+	default:
+		return ReviewNone
 	}
 }
 
