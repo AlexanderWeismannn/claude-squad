@@ -572,3 +572,34 @@ func TestThemePickerPreviewAndRestore(t *testing.T) {
 			"roles the user has not overridden should still come from the theme")
 	})
 }
+
+// Pressing tab then enter on "No branch" used to refuse the submit and report
+// "type a name" through the error box — which sits behind the overlay, faded, so
+// it read as the key having done nothing at all. There is always a directory to
+// name the session after, so there is nothing to refuse.
+func TestTitleForRepo(t *testing.T) {
+	existing := func(titles ...string) []*session.Instance {
+		out := make([]*session.Instance, 0, len(titles))
+		for _, title := range titles {
+			inst, err := session.NewInstance(session.InstanceOptions{Title: title, Path: ".", Program: "echo"})
+			require.NoError(t, err)
+			out = append(out, inst)
+		}
+		return out
+	}
+
+	require.Equal(t, "postilize", titleForRepo("/home/alexander/postilize", nil))
+
+	// Several scratch terminals on one checkout is the point, so a repeat takes a
+	// suffix rather than being refused the way a duplicate branch is.
+	require.Equal(t, "postilize-2", titleForRepo("/home/alexander/postilize", existing("postilize")))
+	require.Equal(t, "postilize-3", titleForRepo("/home/alexander/postilize", existing("postilize", "postilize-2")))
+
+	// It skips a taken suffix rather than stopping at the first gap-free number.
+	require.Equal(t, "postilize-2", titleForRepo("/home/alexander/postilize", existing("postilize", "postilize-3")))
+
+	// A path with no usable base still yields something startable, since Title
+	// is the tmux session name and an empty one cannot be created.
+	require.Equal(t, "repo", titleForRepo("/", nil))
+	require.NotEmpty(t, titleForRepo(".", nil))
+}

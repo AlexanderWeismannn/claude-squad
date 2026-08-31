@@ -22,6 +22,7 @@ var (
 	tiFocusedButtonStyle lipgloss.Style
 	tiDividerStyle       lipgloss.Style
 	tiHintStyle          lipgloss.Style
+	tiErrorStyle         lipgloss.Style
 )
 
 func init() { theme.OnChange(applyTextInputTheme) }
@@ -38,7 +39,11 @@ func applyTextInputTheme() {
 		Foreground(theme.Color(theme.AccentText))
 	tiDividerStyle = lipgloss.NewStyle().Foreground(theme.Color(theme.Subtle))
 	tiHintStyle = lipgloss.NewStyle().Foreground(theme.Color(theme.Subtle))
+	tiErrorStyle = lipgloss.NewStyle().Foreground(theme.Color(theme.Danger))
 }
+
+// SetError shows a message inside the overlay until the next keypress.
+func (t *TextInputOverlay) SetError(msg string) { t.errMsg = msg }
 
 // TextInputOverlay represents a text input overlay with state management.
 type TextInputOverlay struct {
@@ -53,6 +58,11 @@ type TextInputOverlay struct {
 	profilePicker *ProfilePicker
 	branchPicker  *BranchPicker
 	numStops      int // total number of focus stops
+	// errMsg is shown inside the overlay. An error raised while this is open
+	// cannot go to the error box behind it: the overlay covers most of the screen
+	// and fades what is left, so a message down there reads as nothing having
+	// happened at all.
+	errMsg string
 }
 
 // NewTextInputOverlay creates a new text input overlay with the given title and initial value.
@@ -203,6 +213,10 @@ func (t *TextInputOverlay) updateFocusState() {
 // HandleKeyPress processes a key press and updates the state accordingly.
 // Returns (shouldClose, branchFilterChanged).
 func (t *TextInputOverlay) HandleKeyPress(msg tea.KeyMsg) (bool, bool) {
+	// Any key is an attempt to fix whatever was wrong, so the message clears as
+	// soon as one arrives rather than sitting there through the correction.
+	t.errMsg = ""
+
 	switch msg.Type {
 	case tea.KeyTab:
 		t.setFocusIndex((t.FocusIndex + 1) % t.numStops)
@@ -373,6 +387,10 @@ func (t *TextInputOverlay) Render() string {
 	}
 
 	content += divider + "\n\n"
+
+	if t.errMsg != "" {
+		content += tiErrorStyle.Render("✗ "+t.errMsg) + "\n\n"
+	}
 
 	// Render enter button with appropriate style
 	enterButton := " Enter "

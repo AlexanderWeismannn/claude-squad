@@ -103,3 +103,22 @@ func TestNoWorktreeOptionIsListed(t *testing.T) {
 	o.SetBranchResults([]string{"master"}, 0)
 	require.Contains(t, o.Render(), noWorktreeOption)
 }
+
+// An error raised while the overlay is open has to be shown inside it. The error
+// box is behind the overlay and faded by it, so a message there is invisible in
+// practice — which is exactly how a refused submit came to look like a dead key.
+func TestOverlayShowsItsOwnErrors(t *testing.T) {
+	o := NewTextInputOverlayWithBranchPicker("Enter prompt", "", nil)
+	o.SetSize(84, 3)
+	o.SetBranchResults([]string{"master"}, 0)
+
+	require.NotContains(t, o.Render(), "✗")
+
+	o.SetError(`a session for branch "master" already exists`)
+	require.Contains(t, o.Render(), `✗ a session for branch "master" already exists`)
+
+	// Any key is an attempt to fix it, so the message goes rather than sitting
+	// there through the correction.
+	o.HandleKeyPress(tea.KeyMsg{Type: tea.KeyDown})
+	require.NotContains(t, o.Render(), "✗")
+}

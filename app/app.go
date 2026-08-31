@@ -13,6 +13,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -547,24 +548,27 @@ func (m *home) handleKeyPress(msg tea.KeyMsg) (mod tea.Model, cmd tea.Cmd) {
 				noWorktree := m.textInputOverlay.IsNoWorktreeSelected()
 
 				// A session reached by tabbing straight to the branch picker has no
-				// name yet, and the branch it is opening is the name anyone would
-				// have typed. Refusing the submit keeps the overlay up with the
-				// picker focused, so the fix is one keypress away rather than a
-				// cancelled session.
+				// name yet, and what it is opening is the name anyone would have
+				// typed.
 				if !selected.Started() && selected.Title == "" {
-					title, err := titleForBranch(selectedBranch, m.list.GetInstances())
+					var title string
+					var err error
 					if noWorktree {
-						// There is no branch to take a name from, and the repository
-						// directory would collide on the second such session.
-						err = fmt.Errorf("type a name for the session: one that runs in the repo itself has no branch to take a name from")
+						title = titleForRepo(selected.Path, m.list.GetInstances())
+					} else {
+						title, err = titleForBranch(selectedBranch, m.list.GetInstances())
 					}
 					if err == nil {
 						err = selected.SetTitle(title)
 					}
 					if err != nil {
+						// The message goes in the overlay, not the error box. The
+						// overlay covers most of the screen and fades the rest, so an
+						// error behind it reads as nothing having happened.
 						m.textInputOverlay.Submitted = false
+						m.textInputOverlay.SetError(err.Error())
 						m.textInputOverlay.FocusBranchPicker()
-						return m, m.handleError(err)
+						return m, nil
 					}
 				}
 
@@ -1118,6 +1122,36 @@ func (m *home) newBranchOverlay() *overlay.TextInputOverlay {
 	o := overlay.NewTextInputOverlayWithBranchPicker("Enter prompt (optional)", "", m.appConfig.GetProfiles())
 	o.FocusBranchPicker()
 	return o
+}
+
+// titleForRepo names a session that runs in the repository itself, after the
+// directory it runs in.
+//
+// Unlike a branch, a repeat is legitimate — several scratch terminals on one
+// checkout is the point — so a clash takes a suffix rather than being refused.
+// Which is why this cannot fail: there is always a directory, and demanding a
+// typed name for a session started by pressing tab and enter was a rule nothing
+// on screen had announced. Reporting it through the error box made it worse
+// still: under the overlay, that reads as the key having done nothing.
+func titleForRepo(path string, existing []*session.Instance) string {
+	base := filepath.Base(path)
+	if base == "." || base == string(filepath.Separator) || base == "" {
+		base = "repo"
+	}
+
+	taken := make(map[string]bool, len(existing))
+	for _, inst := range existing {
+		taken[inst.Title] = true
+	}
+	if !taken[base] {
+		return base
+	}
+	for n := 2; ; n++ {
+		candidate := fmt.Sprintf("%s-%d", base, n)
+		if !taken[candidate] {
+			return candidate
+		}
+	}
 }
 
 // titleForBranch names a session after the branch it is opening.
