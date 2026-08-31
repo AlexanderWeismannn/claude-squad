@@ -4,6 +4,7 @@ import (
 	"claude-squad/session"
 	"claude-squad/session/ci"
 	"claude-squad/session/git"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -396,4 +397,45 @@ func TestListHeaderShowsTheSessionCount(t *testing.T) {
 	require.NoError(t, err)
 	l.AddInstance(inst)
 	require.Contains(t, l.String(), "Instances · 1")
+}
+
+// The line means something different for a session with no branch: a directory,
+// not a branch. Naming the repository's current HEAD there would claim a branch
+// that is not the session's and can change under it.
+func TestRepoSessionRowShowsTheDirectory(t *testing.T) {
+	plain, err := session.NewInstance(session.InstanceOptions{
+		Title: "scratch", Path: ".", Program: "echo", NoWorktree: true,
+	})
+	require.NoError(t, err)
+	plain.Branch = "should-not-be-shown"
+
+	s := spinner.New()
+	r := &InstanceRenderer{spinner: &s}
+	r.setWidth(80)
+
+	// Not branchLineOf: that finds the line by its branch glyph, and the whole
+	// point is that this row does not carry one.
+	line := lineContaining(t, r.Render(plain, 1, false, false), repoIcon)
+	require.Contains(t, line, repoIcon)
+	require.NotContains(t, line, branchIcon)
+	require.NotContains(t, line, "should-not-be-shown")
+	require.Contains(t, line, filepath.Base(mustAbs(t, ".")))
+}
+
+func lineContaining(t *testing.T, out, needle string) string {
+	t.Helper()
+	for _, line := range strings.Split(out, "\n") {
+		if strings.Contains(line, needle) {
+			return line
+		}
+	}
+	t.Fatalf("no line containing %q in %q", needle, out)
+	return ""
+}
+
+func mustAbs(t *testing.T, p string) string {
+	t.Helper()
+	abs, err := filepath.Abs(p)
+	require.NoError(t, err)
+	return abs
 }

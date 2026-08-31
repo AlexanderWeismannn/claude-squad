@@ -272,6 +272,15 @@ func (t *TextInputOverlay) GetSelectedProgram() string {
 	return t.profilePicker.GetSelectedProfile().Program
 }
 
+// IsNoWorktreeSelected reports whether the branch picker's "run in the repo
+// itself" option is selected. False without a branch picker.
+func (t *TextInputOverlay) IsNoWorktreeSelected() bool {
+	if t.branchPicker == nil {
+		return false
+	}
+	return t.branchPicker.IsNoWorktreeSelected()
+}
+
 // BranchFilterVersion returns the current filter version from the branch picker.
 // Returns 0 if no branch picker is present.
 func (t *TextInputOverlay) BranchFilterVersion() uint64 {

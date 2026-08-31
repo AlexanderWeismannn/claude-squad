@@ -169,12 +169,17 @@ func (m *Menu) addInstanceOptions() {
 	// Instance management group
 	options := []keys.KeyName{keys.KeyNew, keys.KeyKill}
 
-	// Action group
-	actionGroup := []keys.KeyName{keys.KeyEnter, keys.KeySubmit}
-	if m.instance.Status == session.Paused {
-		actionGroup = append(actionGroup, keys.KeyResume)
-	} else {
-		actionGroup = append(actionGroup, keys.KeyCheckout)
+	// Action group. A session running in the repository itself has no branch and
+	// no worktree, so push, checkout and resume have nothing to act on -- offering
+	// them would advertise three keys whose only outcome is an error.
+	actionGroup := []keys.KeyName{keys.KeyEnter}
+	if !m.instance.NoWorktree() {
+		actionGroup = append(actionGroup, keys.KeySubmit)
+		if m.instance.Status == session.Paused {
+			actionGroup = append(actionGroup, keys.KeyResume)
+		} else {
+			actionGroup = append(actionGroup, keys.KeyCheckout)
+		}
 	}
 
 	// Offered only for a session whose pull request we know exists, so the menu

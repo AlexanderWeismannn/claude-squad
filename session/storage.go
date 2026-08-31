@@ -19,6 +19,14 @@ type InstanceData struct {
 	UpdatedAt time.Time `json:"updated_at"`
 	AutoYes   bool      `json:"auto_yes"`
 
+	// NoWorktree marks a session that runs directly in the repository rather than
+	// in a worktree of its own. Persisted explicitly rather than inferred from an
+	// empty Worktree, because "no worktree was ever made" and "the worktree data
+	// failed to write" must not look the same on reload: the second would rebuild
+	// a GitWorktree pointing at the repository root, and killing that session
+	// would `git worktree remove -f` and `git branch -D` the user's main checkout.
+	NoWorktree bool `json:"no_worktree"`
+
 	Program   string          `json:"program"`
 	Worktree  GitWorktreeData `json:"worktree"`
 	DiffStats DiffStatsData   `json:"diff_stats"`

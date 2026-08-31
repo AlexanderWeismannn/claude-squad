@@ -9,6 +9,14 @@ import (
 
 const newBranchOption = "New branch (from HEAD)"
 
+// noWorktreeOption starts a session in the repository as it stands, with no
+// worktree and no branch of its own -- a scratch terminal on the work already in
+// progress, rather than an isolated place to do new work.
+//
+// Matched by string, which is safe because a git ref name cannot contain a space:
+// no real branch can ever collide with this label or with newBranchOption.
+const noWorktreeOption = "No branch (run in the repo itself)"
+
 // BranchPicker is an embeddable component for selecting a branch.
 // It does not hold the full branch list — results are provided asynchronously
 // via SetResults after each debounced search.
@@ -128,23 +136,35 @@ func (bp *BranchPicker) SetResults(branches []string, version uint64) {
 func (bp *BranchPicker) visibleItems() []string {
 	var items []string
 	if bp.showNewBranch {
-		items = append(items, newBranchOption)
+		items = append(items, newBranchOption, noWorktreeOption)
 	}
 	items = append(items, bp.results...)
 	return items
 }
 
-// GetSelectedBranch returns the selected branch name, or empty string for "New branch".
+// GetSelectedBranch returns the selected branch name, or empty string for either
+// of the two pseudo-options, neither of which names a branch.
 func (bp *BranchPicker) GetSelectedBranch() string {
 	items := bp.visibleItems()
 	if bp.cursor < 0 || bp.cursor >= len(items) {
 		return ""
 	}
 	selected := items[bp.cursor]
-	if selected == newBranchOption {
+	if selected == newBranchOption || selected == noWorktreeOption {
 		return ""
 	}
 	return selected
+}
+
+// IsNoWorktreeSelected reports whether the session should run in the repository
+// itself. Distinct from GetSelectedBranch returning "": that is also what "New
+// branch (from HEAD)" reports, and the two do opposite things.
+func (bp *BranchPicker) IsNoWorktreeSelected() bool {
+	items := bp.visibleItems()
+	if bp.cursor < 0 || bp.cursor >= len(items) {
+		return false
+	}
+	return items[bp.cursor] == noWorktreeOption
 }
 
 var (

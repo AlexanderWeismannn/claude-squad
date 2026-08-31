@@ -148,3 +148,33 @@ func TestPromptMenuDoesNotClaimToSubmitAName(t *testing.T) {
 	m.SetState(StatePrompt)
 	require.NotContains(t, m.String(), "submit name")
 }
+
+// A session running in the repo itself has no branch and no worktree, so push,
+// checkout and resume have nothing to act on. Offering them would advertise keys
+// whose only outcome is an error.
+func TestMenuHidesWorktreeActionsForARepoSession(t *testing.T) {
+	plain, err := session.NewInstance(session.InstanceOptions{
+		Title: "scratch", Path: ".", Program: "echo", NoWorktree: true,
+	})
+	require.NoError(t, err)
+
+	m := NewMenu()
+	m.SetSize(200, 1)
+	m.SetInstance(plain)
+	rendered := m.String()
+
+	require.NotContains(t, rendered, "push branch")
+	require.NotContains(t, rendered, "checkout")
+	// What it can still do.
+	require.Contains(t, rendered, "open")
+	require.Contains(t, rendered, "kill")
+
+	require.False(t, hasOption(m, keys.KeySubmit))
+	require.False(t, hasOption(m, keys.KeyCheckout))
+	require.True(t, hasOption(m, keys.KeyEnter))
+
+	// The groups are computed from the options actually built, so dropping two
+	// must not leave a separator mid-group or colour the wrong keys.
+	require.Equal(t, len(m.options), m.groups[len(m.groups)-1].end)
+	require.True(t, inRange(m, keys.KeyEnter, m.groups[m.actionGroup]))
+}

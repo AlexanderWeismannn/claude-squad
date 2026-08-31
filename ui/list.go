@@ -6,6 +6,7 @@ import (
 	"claude-squad/session/ci"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/spinner"
@@ -183,6 +184,12 @@ func (r *InstanceRenderer) setWidth(width int) {
 // ɹ and ɻ are other options.
 const branchIcon = "Ꮧ"
 
+// repoIcon marks a session running in the repository itself rather than in a
+// worktree of its own. A distinct shape because the line means something
+// different there: a directory, not a branch, and nothing about it is this
+// session's alone.
+const repoIcon = "⌂"
+
 // minBranchWidth is the fewest characters of a branch name worth keeping. Below
 // this the name stops being recognisable, so a badge that would push it there
 // costs the row its identity to save its decoration.
@@ -338,8 +345,8 @@ func (r *InstanceRenderer) Render(i *session.Instance, idx int, selected bool, h
 
 	remainingWidth := r.width
 	remainingWidth -= runewidth.StringWidth(prefix)
-	remainingWidth -= runewidth.StringWidth(branchIcon)
-	remainingWidth -= 2 // for the literal " " and "-" in the branchLine format string
+	remainingWidth -= runewidth.StringWidth(branchIcon) // same width as repoIcon
+	remainingWidth -= 2                                 // for the literal " " and "-" in the branchLine format string
 
 	diffWidth := runewidth.StringWidth(addedDiff) + runewidth.StringWidth(removedDiff)
 	if diffWidth > 0 {
@@ -352,6 +359,14 @@ func (r *InstanceRenderer) Render(i *session.Instance, idx int, selected bool, h
 	// The branch the worktree actually has checked out, not the one the session
 	// was created with — see Instance.DisplayBranch.
 	branch := i.DisplayBranch()
+	rowIcon := branchIcon
+	if i.NoWorktree() {
+		// No branch to name. The directory it runs in is the useful fact, and
+		// naming the repository's current HEAD here would claim a branch that is
+		// not this session's and can change under it.
+		rowIcon = repoIcon
+		branch = filepath.Base(i.Path)
+	}
 	if i.Started() && hasMultipleRepos {
 		repoName, err := i.RepoName()
 		if err != nil {
@@ -409,7 +424,7 @@ func (r *InstanceRenderer) Render(i *session.Instance, idx int, selected bool, h
 	// A space after the branch glyph, not a hyphen: "Ꮧ-TASK-5636" reads as though
 	// the hyphen were part of the branch name. Still two literal characters, so
 	// the width reserved for them above is unchanged.
-	branchLine := fmt.Sprintf("%s %s %s%s%s%s", strings.Repeat(" ", len(prefix)), branchIcon, branch, spaces, ciSegment, diff)
+	branchLine := fmt.Sprintf("%s %s %s%s%s%s", strings.Repeat(" ", len(prefix)), rowIcon, branch, spaces, ciSegment, diff)
 
 	// join title and subtitle
 	text := lipgloss.JoinVertical(
@@ -625,6 +640,10 @@ func BadgeLegend() []string {
 		strings.Join([]string{
 			pair(readyStyle, strings.TrimSpace(readyIcon), "ready"),
 			pair(pausedStyle, strings.TrimSpace(pausedIcon), "paused"),
+		}, sep),
+		strings.Join([]string{
+			pair(pausedStyle, branchIcon, "branch in its own worktree"),
+			pair(pausedStyle, repoIcon, "runs in the repo itself"),
 		}, sep),
 		strings.Join([]string{
 			pair(addedLinesStyle, ciSuccessIcon, "CI passed"),

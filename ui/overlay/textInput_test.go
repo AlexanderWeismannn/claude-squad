@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/stretchr/testify/require"
 )
 
@@ -70,4 +71,35 @@ func TestOverlayHeaderNamesTheNavigationKeys(t *testing.T) {
 	plain := NewTextInputOverlay("Enter prompt", "")
 	plain.SetSize(84, 3)
 	require.NotContains(t, plain.Render(), "next field")
+}
+
+// The picker has two pseudo-options that both report no branch and do opposite
+// things, so "no branch name" cannot be what distinguishes them.
+func TestNoWorktreeOptionIsDistinctFromNewBranch(t *testing.T) {
+	o := NewTextInputOverlayWithBranchPicker("Enter prompt", "", nil)
+	o.SetSize(84, 3)
+	o.SetBranchResults([]string{"master", "TASK-5636-Vis-6"}, 0)
+	o.FocusBranchPicker()
+
+	// Cursor starts on "New branch (from HEAD)".
+	require.Equal(t, "", o.GetSelectedBranch())
+	require.False(t, o.IsNoWorktreeSelected(), "new-branch must not read as no-worktree")
+
+	down := tea.KeyMsg{Type: tea.KeyDown}
+	o.HandleKeyPress(down)
+	require.Equal(t, "", o.GetSelectedBranch(), "the no-worktree option names no branch")
+	require.True(t, o.IsNoWorktreeSelected())
+
+	// A real branch is neither.
+	o.HandleKeyPress(down)
+	require.Equal(t, "master", o.GetSelectedBranch())
+	require.False(t, o.IsNoWorktreeSelected())
+}
+
+// It is offered where the choice is made, so it has to be visible there.
+func TestNoWorktreeOptionIsListed(t *testing.T) {
+	o := NewTextInputOverlayWithBranchPicker("Enter prompt", "", nil)
+	o.SetSize(84, 3)
+	o.SetBranchResults([]string{"master"}, 0)
+	require.Contains(t, o.Render(), noWorktreeOption)
 }

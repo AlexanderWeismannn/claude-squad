@@ -72,6 +72,15 @@ type Instance struct {
 	// selectedBranch is the existing branch to start on (empty = new branch from HEAD)
 	selectedBranch string
 
+	// noWorktree runs the session directly in Path instead of giving it a worktree
+	// and a branch of its own -- a scratch terminal on the repository as it stands.
+	//
+	// Such a session's gitWorktree stays nil for its whole life, which is what
+	// makes it safe: Kill and every other worktree operation is nil-guarded, so
+	// none of them can reach the user's real checkout. Nothing may construct a
+	// GitWorktree rooted at Path for one of these.
+	noWorktree bool
+
 	// The below fields are initialized upon calling Start().
 
 	started bool
@@ -95,6 +104,8 @@ func (i *Instance) ToInstanceData() InstanceData {
 		Program:   i.Program,
 		AutoYes:   i.AutoYes,
 	}
+
+	data.NoWorktree = i.noWorktree
 
 	// Only include worktree data if gitWorktree is initialized
 	if i.gitWorktree != nil {
@@ -123,28 +134,35 @@ func (i *Instance) ToInstanceData() InstanceData {
 // FromInstanceData creates a new Instance from serialized data
 func FromInstanceData(data InstanceData) (*Instance, error) {
 	instance := &Instance{
-		Title:     data.Title,
-		Path:      data.Path,
-		Branch:    data.Branch,
-		Status:    data.Status,
-		Height:    data.Height,
-		Width:     data.Width,
-		CreatedAt: data.CreatedAt,
-		UpdatedAt: data.UpdatedAt,
-		Program:   data.Program,
-		gitWorktree: git.NewGitWorktreeFromStorage(
+		Title:      data.Title,
+		Path:       data.Path,
+		Branch:     data.Branch,
+		Status:     data.Status,
+		Height:     data.Height,
+		Width:      data.Width,
+		CreatedAt:  data.CreatedAt,
+		UpdatedAt:  data.UpdatedAt,
+		Program:    data.Program,
+		noWorktree: data.NoWorktree,
+		diffStats: &git.DiffStats{
+			Added:   data.DiffStats.Added,
+			Removed: data.DiffStats.Removed,
+			Content: data.DiffStats.Content,
+		},
+	}
+
+	// A worktree-less session keeps a nil worktree across reload. Building one
+	// from the stored zero value would point it at "" and, worse, invite every
+	// worktree operation to run against a path derived from the repository.
+	if !data.NoWorktree {
+		instance.gitWorktree = git.NewGitWorktreeFromStorage(
 			data.Worktree.RepoPath,
 			data.Worktree.WorktreePath,
 			data.Worktree.SessionName,
 			data.Worktree.BranchName,
 			data.Worktree.BaseCommitSHA,
 			data.Worktree.IsExistingBranch,
-		),
-		diffStats: &git.DiffStats{
-			Added:   data.DiffStats.Added,
-			Removed: data.DiffStats.Removed,
-			Content: data.DiffStats.Content,
-		},
+		)
 	}
 
 	if instance.Paused() {
@@ -171,6 +189,8 @@ type InstanceOptions struct {
 	AutoYes bool
 	// Branch is an existing branch name to start the session on (empty = new branch from HEAD)
 	Branch string
+	// NoWorktree runs the session in Path itself, with no worktree and no branch.
+	NoWorktree bool
 }
 
 func NewInstance(opts InstanceOptions) (*Instance, error) {
@@ -193,12 +213,18 @@ func NewInstance(opts InstanceOptions) (*Instance, error) {
 		UpdatedAt:      t,
 		AutoYes:        false,
 		selectedBranch: opts.Branch,
+		noWorktree:     opts.NoWorktree,
 	}, nil
 }
 
 func (i *Instance) RepoName() (string, error) {
 	if !i.started {
 		return "", fmt.Errorf("cannot get repo name for instance that has not been started")
+	}
+	// A worktree-less session has no worktree to ask, but it does have the
+	// directory it is running in, which is the same repository.
+	if i.gitWorktree == nil {
+		return filepath.Base(i.Path), nil
 	}
 	return i.gitWorktree.GetRepoName(), nil
 }
@@ -210,6 +236,21 @@ func (i *Instance) SetStatus(status Status) {
 // SetSelectedBranch sets the branch to use when starting the instance.
 func (i *Instance) SetSelectedBranch(branch string) {
 	i.selectedBranch = branch
+}
+
+// SetNoWorktree marks the instance as running in Path itself, with no worktree
+// and no branch of its own.
+func (i *Instance) SetNoWorktree(noWorktree bool) {
+	i.noWorktree = noWorktree
+}
+
+// NoWorktree reports whether this session runs directly in the repository rather
+// than in a worktree of its own. Such a session has no branch, so the operations
+// that act on one -- push, checkout, pause, resume, diff, the CI badge -- do not
+// apply to it, and callers gate on this rather than on a nil worktree so the
+// answer is the same before the session has started.
+func (i *Instance) NoWorktree() bool {
+	return i.noWorktree
 }
 
 // firstTimeSetup is true if this is a new instance. Otherwise, it's one loaded from storage.
@@ -228,7 +269,7 @@ func (i *Instance) Start(firstTimeSetup bool) error {
 	}
 	i.tmuxSession = tmuxSession
 
-	if firstTimeSetup {
+	if firstTimeSetup && !i.noWorktree {
 		if i.selectedBranch != "" {
 			gitWorktree, err := git.NewGitWorktreeFromBranch(i.Path, i.selectedBranch, i.Title)
 			if err != nil {
@@ -272,6 +313,13 @@ func (i *Instance) Start(firstTimeSetup bool) error {
 				return nil
 			}
 			setupErr = fmt.Errorf("failed to restore existing session: %w", err)
+			return setupErr
+		}
+	} else if i.noWorktree {
+		// No worktree to set up, and none to clean up if tmux fails: the session
+		// runs in the repository as the user left it.
+		if err := i.tmuxSession.Start(i.Path); err != nil {
+			setupErr = fmt.Errorf("failed to start new session: %w", err)
 			return setupErr
 		}
 	} else {
@@ -398,6 +446,12 @@ func (i *Instance) GetGitWorktree() (*git.GitWorktree, error) {
 	if !i.started {
 		return nil, fmt.Errorf("cannot get git worktree for instance that has not been started")
 	}
+	// Never nil for a worktree-backed session, and an error rather than a nil
+	// return for the other kind: every caller here goes on to act on the value,
+	// and a nil worktree would panic on the first of them.
+	if i.gitWorktree == nil {
+		return nil, fmt.Errorf("session %q runs in the repository itself and has no worktree", i.Title)
+	}
 	return i.gitWorktree, nil
 }
 
@@ -436,6 +490,12 @@ func (i *Instance) TmuxAlive() bool {
 func (i *Instance) Pause() error {
 	if !i.started {
 		return fmt.Errorf("cannot pause instance that has not been started")
+	}
+	// Pausing commits the worktree's changes and removes it. There is no worktree
+	// here, and the alternative -- committing and removing the user's own checkout
+	// -- is emphatically not what pause means.
+	if i.noWorktree {
+		return fmt.Errorf("session %q runs in the repository itself, so there is no worktree to check out", i.Title)
 	}
 	if i.Status == Paused {
 		return fmt.Errorf("instance is already paused")
@@ -527,6 +587,9 @@ func (i *Instance) Resume() error {
 	if i.Status != Paused {
 		return fmt.Errorf("can only resume paused instances")
 	}
+	if i.noWorktree {
+		return fmt.Errorf("session %q runs in the repository itself and cannot be paused or resumed", i.Title)
+	}
 
 	// Check if branch is checked out
 	if checked, err := i.gitWorktree.IsBranchCheckedOut(); err != nil {
@@ -586,7 +649,7 @@ func (i *Instance) Resume() error {
 
 // UpdateDiffStats updates the git diff statistics for this instance
 func (i *Instance) UpdateDiffStats() error {
-	if !i.started {
+	if !i.started || i.gitWorktree == nil {
 		i.diffStats = nil
 		return nil
 	}
@@ -613,7 +676,9 @@ func (i *Instance) UpdateDiffStats() error {
 // ComputeDiff runs the expensive git diff I/O and returns the result without
 // mutating instance state. Safe to call from a background goroutine.
 func (i *Instance) ComputeDiff() *git.DiffStats {
-	if !i.started || i.Status == Paused {
+	// A worktree-less session has no isolated change set to report: whatever is
+	// in the repository is the user's own working tree, not this session's work.
+	if !i.started || i.Status == Paused || i.gitWorktree == nil {
 		return nil
 	}
 	return i.gitWorktree.Diff()
@@ -624,7 +689,9 @@ func (i *Instance) ComputeDiff() *git.DiffStats {
 // background goroutine. Use this for instances whose full diff content is not
 // currently needed so we avoid keeping large diffs in memory.
 func (i *Instance) ComputeDiffNumstat() *git.DiffStats {
-	if !i.started || i.Status == Paused {
+	// A worktree-less session has no isolated change set to report: whatever is
+	// in the repository is the user's own working tree, not this session's work.
+	if !i.started || i.Status == Paused || i.gitWorktree == nil {
 		return nil
 	}
 	return i.gitWorktree.DiffNumstat()

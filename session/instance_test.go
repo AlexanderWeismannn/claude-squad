@@ -116,3 +116,74 @@ func TestResolveCurrentBranchOnAnUnstartedInstance(t *testing.T) {
 		t.Errorf("ResolveCurrentBranch() = %q, want \"\"", got)
 	}
 }
+
+// A session that runs in the repository itself must never acquire a worktree.
+// Cleanup() force-removes the worktree and deletes its branch, so a GitWorktree
+// rooted at the user's own checkout would make `D` destroy it — this is the one
+// property the whole feature rests on.
+func TestNoWorktreeSessionNeverBuildsAWorktree(t *testing.T) {
+	inst, err := NewInstance(InstanceOptions{Title: "scratch", Path: ".", Program: "echo", NoWorktree: true})
+	if err != nil {
+		t.Fatalf("NewInstance: %v", err)
+	}
+	if !inst.NoWorktree() {
+		t.Fatal("NoWorktree() should report the option it was constructed with")
+	}
+	if _, err := inst.GetGitWorktree(); err == nil {
+		t.Error("GetGitWorktree should refuse rather than hand back a nil worktree")
+	}
+
+	// Kill is nil-safe, so it must not report an error for a session that never
+	// started and has nothing to clean up.
+	if err := inst.Kill(); err != nil {
+		t.Errorf("Kill on an unstarted worktree-less instance: %v", err)
+	}
+}
+
+// The flag has to survive a reload, and it is stored rather than inferred from
+// an empty worktree: a rebuilt GitWorktree would point every worktree operation
+// at a path derived from the repository.
+func TestNoWorktreeSurvivesSerialization(t *testing.T) {
+	inst, err := NewInstance(InstanceOptions{Title: "scratch", Path: ".", Program: "echo", NoWorktree: true})
+	if err != nil {
+		t.Fatalf("NewInstance: %v", err)
+	}
+
+	data := inst.ToInstanceData()
+	if !data.NoWorktree {
+		t.Fatal("ToInstanceData dropped the flag")
+	}
+
+	restored, err := FromInstanceData(data)
+	if err != nil {
+		t.Fatalf("FromInstanceData: %v", err)
+	}
+	if !restored.NoWorktree() {
+		t.Error("the flag did not survive the round trip")
+	}
+	if restored.gitWorktree != nil {
+		t.Error("a worktree was rebuilt for a session that must never have one")
+	}
+	if got := restored.ComputeDiffNumstat(); got != nil {
+		t.Errorf("ComputeDiffNumstat = %v, want nil — there is no isolated change set", got)
+	}
+}
+
+// Pause commits the worktree and removes it; Resume rebuilds it. Both would be
+// acting on the user's own checkout here, so both refuse rather than panic on
+// the nil worktree.
+func TestNoWorktreeSessionRefusesPauseAndResume(t *testing.T) {
+	inst, err := NewInstance(InstanceOptions{Title: "scratch", Path: ".", Program: "echo", NoWorktree: true})
+	if err != nil {
+		t.Fatalf("NewInstance: %v", err)
+	}
+	inst.started = true
+
+	if err := inst.Pause(); err == nil {
+		t.Error("Pause should refuse a worktree-less session")
+	}
+	inst.SetStatus(Paused)
+	if err := inst.Resume(); err == nil {
+		t.Error("Resume should refuse a worktree-less session")
+	}
+}

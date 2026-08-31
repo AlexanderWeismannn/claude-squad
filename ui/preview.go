@@ -62,7 +62,7 @@ func newInstanceHint() string {
 		desc.Render("Name the new session — or press tab to pick a branch:"),
 		"",
 		row("enter", "start it on a new branch"),
-		row("tab", "browse existing branches — takes the branch's name"),
+		row("tab", "pick a branch, or none — just run here"),
 		row("esc", "cancel"),
 	)
 }

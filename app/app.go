@@ -528,6 +528,7 @@ func (m *home) handleKeyPress(msg tea.KeyMsg) (mod tea.Model, cmd tea.Cmd) {
 				prompt := m.textInputOverlay.GetValue()
 				selectedBranch := m.textInputOverlay.GetSelectedBranch()
 				selectedProgram := m.textInputOverlay.GetSelectedProgram()
+				noWorktree := m.textInputOverlay.IsNoWorktreeSelected()
 
 				// A session reached by tabbing straight to the branch picker has no
 				// name yet, and the branch it is opening is the name anyone would
@@ -536,6 +537,11 @@ func (m *home) handleKeyPress(msg tea.KeyMsg) (mod tea.Model, cmd tea.Cmd) {
 				// cancelled session.
 				if !selected.Started() && selected.Title == "" {
 					title, err := titleForBranch(selectedBranch, m.list.GetInstances())
+					if noWorktree {
+						// There is no branch to take a name from, and the repository
+						// directory would collide on the second such session.
+						err = fmt.Errorf("type a name for the session: one that runs in the repo itself has no branch to take a name from")
+					}
 					if err == nil {
 						err = selected.SetTitle(title)
 					}
@@ -551,6 +557,7 @@ func (m *home) handleKeyPress(msg tea.KeyMsg) (mod tea.Model, cmd tea.Cmd) {
 					if selectedBranch != "" {
 						selected.SetSelectedBranch(selectedBranch)
 					}
+					selected.SetNoWorktree(noWorktree)
 					if selectedProgram != "" {
 						selected.Program = selectedProgram
 					}
@@ -759,6 +766,11 @@ func (m *home) handleKeyPress(msg tea.KeyMsg) (mod tea.Model, cmd tea.Cmd) {
 		if selected == nil || selected.Status == session.Loading {
 			return m, nil
 		}
+		// Nothing of this session's own to push: its changes are the user's own
+		// working tree, and committing that on their behalf is not what p means.
+		if selected.NoWorktree() {
+			return m, m.handleError(fmt.Errorf("%q runs in the repo itself — commit and push it yourself", selected.Title))
+		}
 
 		// Create the push action as a tea.Cmd
 		pushAction := func() tea.Msg {
@@ -781,6 +793,11 @@ func (m *home) handleKeyPress(msg tea.KeyMsg) (mod tea.Model, cmd tea.Cmd) {
 		selected := m.list.GetSelectedInstance()
 		if selected == nil || selected.Status == session.Loading {
 			return m, nil
+		}
+		// Checkout commits the worktree and removes it. There is no worktree here,
+		// and doing that to the user's own checkout is emphatically not the intent.
+		if selected.NoWorktree() {
+			return m, m.handleError(fmt.Errorf("%q runs in the repo itself — there is no worktree to check out", selected.Title))
 		}
 
 		// Show help screen before pausing
@@ -1182,6 +1199,12 @@ func (m *home) View() string {
 // metadata tick as the git diffs, which only re-schedules once every goroutine
 // has finished.
 func ciStatusFor(instance *session.Instance) ci.Status {
+	// A session with no branch of its own has no pull request to report, and
+	// resolving the repository's current HEAD would attribute somebody else's
+	// branch to it.
+	if instance.NoWorktree() {
+		return ci.Status{}
+	}
 	worktree, err := instance.GetGitWorktree()
 	if err != nil {
 		return ci.Status{}
