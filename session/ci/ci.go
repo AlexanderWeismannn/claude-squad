@@ -346,6 +346,38 @@ func outcomeOf(e rollupEntry) string {
 	return strings.ToUpper(e.State)
 }
 
+// OpenInBrowser opens a branch's pull request in the user's browser.
+//
+// Unlike everything else here this is a foreground action the user asked for, so
+// it reports its failure rather than degrading silently: "nothing happened" is
+// not an acceptable answer to a keypress. gh's own stderr is the message, since
+// it already distinguishes the cases worth telling apart — no pull request for
+// this branch, no browser to open one in, not authenticated.
+//
+// Blocks until gh returns, so callers should run it off the event loop.
+func OpenInBrowser(repoPath, branch string) error {
+	if !available() {
+		return errors.New("cannot open the pull request: the gh CLI is unavailable or not authenticated")
+	}
+	if repoPath == "" || branch == "" {
+		return errors.New("cannot open the pull request: no branch to look up")
+	}
+
+	mu.Lock()
+	gh := ghPath
+	mu.Unlock()
+
+	cmd := exec.Command(gh, "pr", "view", branch, "--web")
+	cmd.Dir = repoPath
+	if out, err := cmd.CombinedOutput(); err != nil {
+		if detail := strings.TrimSpace(string(out)); detail != "" {
+			return fmt.Errorf("gh pr view --web: %s", detail)
+		}
+		return fmt.Errorf("gh pr view --web: %w", err)
+	}
+	return nil
+}
+
 // available reports whether gh can be consulted. The PATH lookup happens once.
 func available() bool {
 	lookOnce.Do(func() {

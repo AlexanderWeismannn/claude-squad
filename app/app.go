@@ -754,6 +754,27 @@ func (m *home) handleKeyPress(msg tea.KeyMsg) (mod tea.Model, cmd tea.Cmd) {
 			m.instanceChanged()
 		})
 		return m, nil
+	case keys.KeyOpenPR:
+		selected := m.list.GetSelectedInstance()
+		if selected == nil || selected.Status == session.Loading {
+			return m, nil
+		}
+		worktree, err := selected.GetGitWorktree()
+		if err != nil {
+			return m, m.handleError(err)
+		}
+		// The branch the worktree actually has checked out, matching what the row
+		// shows and what the badge resolved its verdict from.
+		repoPath, branch := worktree.GetRepoPath(), selected.DisplayBranch()
+		// Off the event loop: gh blocks until the browser command returns, and the
+		// menu only advertises the key when a pull request is known to exist, so a
+		// press that reaches gh with none is worth the error it comes back with.
+		return m, func() tea.Msg {
+			if err := ci.OpenInBrowser(repoPath, branch); err != nil {
+				return err
+			}
+			return nil
+		}
 	case keys.KeyMoveUp:
 		if m.list.MoveUp() {
 			if err := m.storage.SaveInstances(m.list.GetInstances()); err != nil {

@@ -42,12 +42,31 @@ const (
 	StatePrompt
 )
 
+// menuGroup is a half-open range of option indices rendered as one group, with a
+// vertical separator after the last of them.
+type menuGroup struct {
+	start int
+	end   int
+}
+
 type Menu struct {
 	options       []keys.KeyName
 	height, width int
 	state         MenuState
 	instance      *session.Instance
 	activeTab     int
+
+	// groups partition options for separator placement, and actionGroup indexes
+	// the one rendered in the action colour (-1 for none).
+	//
+	// Computed alongside the options rather than as a fixed table, because the
+	// options are conditional -- a paused session offers resume where a running
+	// one offers checkout, the diff tab adds a scroll key, and a session with a
+	// pull request adds the key that opens it. A fixed table silently mismatched
+	// every one of those: with the scroll key present the separator landed before
+	// it instead of after, and the key itself rendered in the system colour.
+	groups      []menuGroup
+	actionGroup int
 
 	// keyDown is the key which is pressed. The default is -1.
 	keyDown keys.KeyName
@@ -58,12 +77,14 @@ var newInstanceMenuOptions = []keys.KeyName{keys.KeySubmitName}
 var promptMenuOptions = []keys.KeyName{keys.KeySubmitName}
 
 func NewMenu() *Menu {
-	return &Menu{
+	m := &Menu{
 		options:   defaultMenuOptions,
 		state:     StateEmpty,
 		activeTab: 0,
 		keyDown:   -1,
 	}
+	m.updateOptions()
+	return m
 }
 
 func (m *Menu) Keydown(name keys.KeyName) {
@@ -104,26 +125,38 @@ func (m *Menu) SetActiveTab(tab int) {
 func (m *Menu) updateOptions() {
 	switch m.state {
 	case StateEmpty:
-		m.options = defaultMenuOptions
+		m.setEmptyOptions()
 	case StateDefault:
 		if m.instance != nil {
 			// When there is an instance, show that instance's options
 			m.addInstanceOptions()
 		} else {
 			// When there is no instance, show the empty state
-			m.options = defaultMenuOptions
+			m.setEmptyOptions()
 		}
 	case StateNewInstance:
-		m.options = newInstanceMenuOptions
+		m.setOptions(newInstanceMenuOptions, []menuGroup{{0, len(newInstanceMenuOptions)}}, -1)
 	case StatePrompt:
-		m.options = promptMenuOptions
+		m.setOptions(promptMenuOptions, []menuGroup{{0, len(promptMenuOptions)}}, -1)
 	}
+}
+
+// setEmptyOptions shows the no-session menu, whose first pair are the actions.
+func (m *Menu) setEmptyOptions() {
+	m.setOptions(defaultMenuOptions, []menuGroup{{0, 2}, {2, len(defaultMenuOptions)}}, 0)
+}
+
+func (m *Menu) setOptions(options []keys.KeyName, groups []menuGroup, actionGroup int) {
+	m.options = options
+	m.groups = groups
+	m.actionGroup = actionGroup
 }
 
 func (m *Menu) addInstanceOptions() {
 	// Loading instances only get minimal options
 	if m.instance != nil && m.instance.Status == session.Loading {
-		m.options = []keys.KeyName{keys.KeyNew, keys.KeyHelp, keys.KeyQuit}
+		m.setOptions([]keys.KeyName{keys.KeyNew, keys.KeyHelp, keys.KeyQuit},
+			[]menuGroup{{0, 1}, {1, 3}}, -1)
 		return
 	}
 
@@ -138,6 +171,14 @@ func (m *Menu) addInstanceOptions() {
 		actionGroup = append(actionGroup, keys.KeyCheckout)
 	}
 
+	// Offered only for a session whose pull request we know exists, so the menu
+	// answers "can I open one from here" as well as "which key opens it". A row
+	// with no pull request, or with the badge switched off, simply does not show
+	// the key -- the alternative is advertising a key that reports a failure.
+	if m.canOpenPR() {
+		actionGroup = append(actionGroup, keys.KeyOpenPR)
+	}
+
 	// Navigation group (when in diff tab)
 	if m.activeTab == DiffTab || m.activeTab == TerminalTab {
 		actionGroup = append(actionGroup, keys.KeyShiftUp)
@@ -146,11 +187,23 @@ func (m *Menu) addInstanceOptions() {
 	// System group
 	systemGroup := []keys.KeyName{keys.KeyTab, keys.KeyHelp, keys.KeyQuit}
 
-	// Combine all groups
+	actionStart := len(options)
 	options = append(options, actionGroup...)
+	actionEnd := len(options)
 	options = append(options, systemGroup...)
 
-	m.options = options
+	m.setOptions(options,
+		[]menuGroup{{0, actionStart}, {actionStart, actionEnd}, {actionEnd, len(options)}}, 1)
+}
+
+// canOpenPR reports whether the selected session has a pull request to open.
+//
+// A number is the only honest evidence of one: it is what the lookup returned,
+// and it is absent both when the branch has no pull request and when the badge
+// feature is switched off, which are the two cases where the key has nothing to
+// act on.
+func (m *Menu) canOpenPR() bool {
+	return m.instance != nil && m.instance.GetCIStatus().PRNumber > 0
 }
 
 // SetSize sets the width of the window. The menu will be centered horizontally within this width.
@@ -162,15 +215,11 @@ func (m *Menu) SetSize(width, height int) {
 func (m *Menu) String() string {
 	var s strings.Builder
 
-	// Define group boundaries
-	groups := []struct {
-		start int
-		end   int
-	}{
-		{0, 2}, // Instance management group (n, d)
-		{2, 5}, // Action group (enter, submit, pause/resume)
-		{6, 8}, // System group (tab, help, q)
-	}
+	// The options are re-derived here rather than only when the selection changes,
+	// because one of them turns on a fact that arrives later: the CI lookup runs in
+	// the background, so a session's pull request becomes known a tick or two after
+	// it was selected. Deriving them is pure and cheap.
+	m.updateOptions()
 
 	for i, k := range m.options {
 		binding := keys.GlobalkeyBindings[k]
@@ -186,15 +235,8 @@ func (m *Menu) String() string {
 			localDescStyle = localDescStyle.Underline(true)
 		}
 
-		var inActionGroup bool
-		switch m.state {
-		case StateEmpty:
-			// For empty state, the action group is the first group
-			inActionGroup = i <= 1
-		default:
-			// For other states, the action group is the second group
-			inActionGroup = i >= groups[1].start && i < groups[1].end
-		}
+		inActionGroup := m.actionGroup >= 0 && m.actionGroup < len(m.groups) &&
+			i >= m.groups[m.actionGroup].start && i < m.groups[m.actionGroup].end
 
 		if inActionGroup {
 			s.WriteString(localActionStyle.Render(binding.Help().Key))
@@ -209,7 +251,7 @@ func (m *Menu) String() string {
 		// Add appropriate separator
 		if i != len(m.options)-1 {
 			isGroupEnd := false
-			for _, group := range groups {
+			for _, group := range m.groups {
 				if i == group.end-1 {
 					s.WriteString(sepStyle.Render(verticalSeparator))
 					isGroupEnd = true
