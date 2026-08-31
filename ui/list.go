@@ -32,15 +32,20 @@ const (
 // request rather than its checks: a branch can be entirely green and still
 // unmergeable, and neither fact is visible in the other.
 //
-// All three are deliberately narrow, unambiguous-width characters. The obvious
-// choice for a conflict, U+26A0 WARNING SIGN, is Unicode-ambiguous width and
-// carries an emoji presentation in many fonts: runewidth measures it as one cell
-// while the terminal draws two, which silently desynchronises the width
-// accounting the badge depends on. A bare "!" cannot.
+// All three are deliberately narrow characters that share no shape with the CI
+// glyphs beside them: a heavy check for approved sat next to the light check for
+// a passing build and read as one smudge, and the two circled forms that suggest
+// themselves collide as well -- U+2295 with the closed U+2298, U+25C9 with the
+// merged U+25C6.
+//
+// None may carry an emoji presentation. The obvious choice for a conflict, U+26A0
+// WARNING SIGN, does in many fonts: runewidth measures it as one cell while the
+// terminal draws two, silently desynchronising the width accounting the badge
+// depends on. A bare "!" cannot, and U+2605 is not the emoji star (U+2B50).
 const (
 	ciConflictIcon = "!"
 	ciChangesIcon  = "✎"
-	ciApprovedIcon = "✔"
+	ciApprovedIcon = "★"
 )
 
 var readyStyle = lipgloss.NewStyle().
