@@ -80,15 +80,39 @@ var listDescStyle = lipgloss.NewStyle().
 	Padding(0, 1, 1, 1).
 	Foreground(lipgloss.AdaptiveColor{Light: "#A49FA5", Dark: "#777777"})
 
+// The selected row's colours. Both were fixed rather than adaptive: a #dde4f0
+// background with near-black text whatever the terminal, which on a dark theme
+// draws a bright slab five lines tall. The pair has to move together — an
+// adaptive background with the old fixed foreground would render the row's text
+// near-black on near-black.
+var selectedBg = lipgloss.AdaptiveColor{Light: "#dde4f0", Dark: "#2b3040"}
+var selectedFg = lipgloss.AdaptiveColor{Light: "#1a1a1a", Dark: "#e8eaf0"}
+
+// The accent bar carries the selection a second time, in shape rather than
+// brightness, so the background no longer has to shout to be seen. It reuses the
+// violet the tab bar already highlights with.
+var selectionAccent = lipgloss.AdaptiveColor{Light: "#874BFD", Dark: "#7D56F4"}
+
+var accentBorder = lipgloss.Border{Left: "▌"}
+
+// Left padding drops to 0 where the border is added, so the bar occupies the
+// column the padding used to and the row's total width is unchanged — the
+// unselected styles keep their padding and the two stay aligned.
 var selectedTitleStyle = lipgloss.NewStyle().
-	Padding(1, 1, 0, 1).
-	Background(lipgloss.Color("#dde4f0")).
-	Foreground(lipgloss.AdaptiveColor{Light: "#1a1a1a", Dark: "#1a1a1a"})
+	Padding(1, 1, 0, 0).
+	Border(accentBorder, false, false, false, true).
+	BorderForeground(selectionAccent).
+	BorderBackground(selectedBg).
+	Background(selectedBg).
+	Foreground(selectedFg)
 
 var selectedDescStyle = lipgloss.NewStyle().
-	Padding(0, 1, 1, 1).
-	Background(lipgloss.Color("#dde4f0")).
-	Foreground(lipgloss.AdaptiveColor{Light: "#1a1a1a", Dark: "#1a1a1a"})
+	Padding(0, 1, 1, 0).
+	Border(accentBorder, false, false, false, true).
+	BorderForeground(selectionAccent).
+	BorderBackground(selectedBg).
+	Background(selectedBg).
+	Foreground(selectedFg)
 
 var mainTitle = lipgloss.NewStyle().
 	Background(lipgloss.Color("62")).
@@ -301,10 +325,13 @@ func (r *InstanceRenderer) Render(i *session.Instance, idx int, selected bool, h
 	} else {
 		addedDiff = fmt.Sprintf("+%d", stat.Added)
 		removedDiff = fmt.Sprintf("-%d ", stat.Removed)
+		// A space rather than a comma: the two counts are separate quantities, not
+		// a list, and "+2200,-12" reads as one token. Same width either way, so the
+		// accounting below is unaffected.
 		diff = lipgloss.JoinHorizontal(
 			lipgloss.Center,
 			addedLinesStyle.Background(descS.GetBackground()).Render(addedDiff),
-			lipgloss.Style{}.Background(descS.GetBackground()).Foreground(descS.GetForeground()).Render(","),
+			lipgloss.Style{}.Background(descS.GetBackground()).Foreground(descS.GetForeground()).Render(" "),
 			removedLinesStyle.Background(descS.GetBackground()).Render(removedDiff),
 		)
 	}
@@ -379,7 +406,10 @@ func (r *InstanceRenderer) Render(i *session.Instance, idx int, selected bool, h
 		ciSegment = pad + ciStyled + pad
 	}
 
-	branchLine := fmt.Sprintf("%s %s-%s%s%s%s", strings.Repeat(" ", len(prefix)), branchIcon, branch, spaces, ciSegment, diff)
+	// A space after the branch glyph, not a hyphen: "Ꮧ-TASK-5636" reads as though
+	// the hyphen were part of the branch name. Still two literal characters, so
+	// the width reserved for them above is unchanged.
+	branchLine := fmt.Sprintf("%s %s %s%s%s%s", strings.Repeat(" ", len(prefix)), branchIcon, branch, spaces, ciSegment, diff)
 
 	// join title and subtitle
 	text := lipgloss.JoinVertical(
@@ -392,8 +422,14 @@ func (r *InstanceRenderer) Render(i *session.Instance, idx int, selected bool, h
 }
 
 func (l *List) String() string {
-	const titleText = " Instances "
 	const autoYesText = " auto-yes "
+
+	// The count is otherwise only obtainable by counting rows. Omitted at zero,
+	// where "· 0" says less than the empty-state message in the preview pane.
+	titleText := " Instances "
+	if len(l.items) > 0 {
+		titleText = fmt.Sprintf(" Instances · %d ", len(l.items))
+	}
 
 	// Write the title.
 	var b strings.Builder
@@ -570,4 +606,40 @@ func (l *List) MoveDown() bool {
 // GetInstances returns all instances in the list
 func (l *List) GetInstances() []*session.Instance {
 	return l.items
+}
+
+// BadgeLegend explains the glyph vocabulary used in the instance list.
+//
+// It lives here, next to the glyphs and styles it describes, and is exported for
+// the help screen rather than re-spelled there: a legend that names its own
+// colours would drift from the rows it documents the first time one of them
+// changed.
+func BadgeLegend() []string {
+	dim := pausedStyle
+	pair := func(style lipgloss.Style, icon, label string) string {
+		return style.Render(icon) + dim.Render("  "+label)
+	}
+	sep := dim.Render("    ")
+
+	return []string{
+		strings.Join([]string{
+			pair(readyStyle, strings.TrimSpace(readyIcon), "ready"),
+			pair(pausedStyle, strings.TrimSpace(pausedIcon), "paused"),
+		}, sep),
+		strings.Join([]string{
+			pair(addedLinesStyle, ciSuccessIcon, "CI passed"),
+			pair(removedLinesStyle, ciFailureIcon, "CI failed"),
+			pair(ciPendingStyle, ciPendingIcon, "CI running"),
+		}, sep),
+		strings.Join([]string{
+			pair(ciMergedStyle, ciMergedIcon, "merged"),
+			pair(pausedStyle, ciClosedIcon, "closed"),
+			pair(pausedStyle, ciNoPRIcon, "no PR"),
+		}, sep),
+		strings.Join([]string{
+			pair(addedLinesStyle, ciApprovedIcon, "approved"),
+			pair(removedLinesStyle, ciChangesIcon, "changes requested"),
+			pair(removedLinesStyle, ciConflictIcon, "merge conflict"),
+		}, sep),
+	}
 }

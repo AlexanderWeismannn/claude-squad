@@ -275,7 +275,9 @@ func TestRenderCIBadgeDoesNotChangeLineWidth(t *testing.T) {
 			line := branchLineOf(t, r.Render(inst, 1, false, false))
 			require.Equal(t, baseWidth, lipgloss.Width(line),
 				"width %d, state %v: badge changed the line width", width, status.State)
-			require.Contains(t, line, "-"+runewidth.Truncate(longBranch, 3, ""),
+			// Anchored on the glyph and its separator; the separator used to be a
+			// hyphen, which read as part of the branch name.
+			require.Contains(t, line, branchIcon+" "+runewidth.Truncate(longBranch, 3, ""),
 				"width %d, state %v: branch name vanished entirely", width, status.State)
 		}
 	}
@@ -318,4 +320,80 @@ func TestRenderShowsTheResolvedBranch(t *testing.T) {
 	line := branchLineOf(t, r.Render(inst, 1, false, false))
 	require.Contains(t, line, "TASK-5636-Vis-6")
 	require.NotContains(t, line, "task-old-name")
+}
+
+// The accent bar takes the column the left padding used to occupy, so a selected
+// row must be exactly as wide as an unselected one. Getting this wrong shifts
+// every line of the list by a column as the selection moves, which is the kind of
+// thing that looks like a rendering bug rather than a style choice.
+func TestSelectedRowMatchesUnselectedWidth(t *testing.T) {
+	previous := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	t.Cleanup(func() { lipgloss.SetColorProfile(previous) })
+
+	for _, width := range []int{20, 30, 40, 60, 80, 120} {
+		for _, status := range []ci.Status{
+			{},
+			{State: ci.StateNoPR},
+			{State: ci.StateFailure, PRNumber: 4420},
+			{State: ci.StateSuccess, PRNumber: 4419, Review: ci.ReviewApproved},
+			{State: ci.StateMerged, PRNumber: 4418},
+		} {
+			r, inst := newTestRenderer(t, width, "TASK-5636-Vis-6", status)
+
+			for i, line := range strings.Split(r.Render(inst, 1, false, false), "\n") {
+				sel := strings.Split(r.Render(inst, 1, true, false), "\n")
+				require.Equal(t, lipgloss.Width(line), lipgloss.Width(sel[i]),
+					"width %d, state %v, line %d: selection changed the row width", width, status.State, i)
+			}
+		}
+	}
+}
+
+// "+2200,-12" reads as one token; they are two separate quantities.
+func TestDiffStatsAreSpaceSeparated(t *testing.T) {
+	r, inst := newTestRenderer(t, 80, "feature", ci.Status{})
+	inst.SetDiffStats(&git.DiffStats{Added: 2200, Removed: 12})
+
+	line := branchLineOf(t, r.Render(inst, 1, false, false))
+	require.Contains(t, line, "+2200 -12")
+	require.NotContains(t, line, "+2200,-12")
+}
+
+// "Ꮧ-TASK-5636" reads as though the hyphen were part of the branch name.
+func TestBranchGlyphIsNotFollowedByAHyphen(t *testing.T) {
+	r, inst := newTestRenderer(t, 80, "TASK-5636-Vis-6", ci.Status{})
+	line := branchLineOf(t, r.Render(inst, 1, false, false))
+	require.Contains(t, line, branchIcon+" TASK-5636-Vis-6")
+	require.NotContains(t, line, branchIcon+"-")
+}
+
+// The legend exists so the glyphs are documented somewhere. Its value depends on
+// staying complete, and the failure mode of an incomplete one is silent — a new
+// badge simply goes unexplained — so assert every glyph the list can draw is in
+// it. Add the glyph to BadgeLegend when this fails; do not delete the case.
+func TestBadgeLegendCoversEveryGlyph(t *testing.T) {
+	legend := strings.Join(BadgeLegend(), "\n")
+
+	for _, icon := range []string{
+		strings.TrimSpace(readyIcon), strings.TrimSpace(pausedIcon),
+		ciSuccessIcon, ciFailureIcon, ciPendingIcon, ciMergedIcon, ciClosedIcon, ciNoPRIcon,
+		ciConflictIcon, ciChangesIcon, ciApprovedIcon,
+	} {
+		require.Contains(t, legend, icon, "glyph %q is drawn in the list but absent from the legend", icon)
+	}
+}
+
+// The count is otherwise only obtainable by counting rows.
+func TestListHeaderShowsTheSessionCount(t *testing.T) {
+	l := &List{renderer: &InstanceRenderer{}}
+	l.SetSize(80, 40)
+
+	// Nothing to count yet: "· 0" says less than the preview pane's empty state.
+	require.NotContains(t, l.String(), "·")
+
+	inst, err := session.NewInstance(session.InstanceOptions{Title: "a", Path: ".", Program: "echo"})
+	require.NoError(t, err)
+	l.AddInstance(inst)
+	require.Contains(t, l.String(), "Instances · 1")
 }

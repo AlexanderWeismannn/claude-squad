@@ -12,9 +12,15 @@ type ErrBox struct {
 	err           error
 }
 
+// errIcon names the line as an error without relying on colour alone -- the box
+// is one row in a busy footer and a bare red string is easy to miss.
+const errIcon = "✗ "
+
+// Pure #FF0000 is harsher than anything else on screen and reads as a crash
+// rather than as "that did not work". This is the red the diff stats already use.
 var errStyle = lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{
-	Light: "#FF0000",
-	Dark:  "#FF0000",
+	Light: "#c0392b",
+	Dark:  "#de613e",
 })
 
 func NewErrBox() *ErrBox {
@@ -37,11 +43,15 @@ func (e *ErrBox) SetSize(width, height int) {
 func (e *ErrBox) String() string {
 	var err string
 	if e.err != nil {
-		err = e.err.Error()
-		lines := strings.Split(err, "\n")
-		err = strings.Join(lines, "//")
+		// The box is one row, so a multi-line error has to collapse. " · " reads as
+		// a separator where "//" read as part of a path.
+		lines := strings.Split(strings.TrimSpace(e.err.Error()), "\n")
+		for i := range lines {
+			lines[i] = strings.TrimSpace(lines[i])
+		}
+		err = errIcon + strings.Join(lines, " · ")
 		if runewidth.StringWidth(err) > e.width-3 && e.width-3 >= 0 {
-			err = runewidth.Truncate(err, e.width-3, "...")
+			err = runewidth.Truncate(err, e.width-3, "…")
 		}
 	}
 	return lipgloss.Place(e.width, e.height, lipgloss.Center, lipgloss.Center, errStyle.Render(err))

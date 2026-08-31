@@ -18,12 +18,19 @@ var (
 	inactiveTabBorder = tabBorderWithBottom("┴", "─", "┴")
 	activeTabBorder   = tabBorderWithBottom("┘", " ", "└")
 	highlightColor    = lipgloss.AdaptiveColor{Light: "#874BFD", Dark: "#7D56F4"}
-	inactiveTabStyle  = lipgloss.NewStyle().
+	// The two styles used to differ only in their bottom border, so the labels
+	// rendered identically and which tab you were on was easy to misread. The
+	// active one now carries the highlight colour and weight as well.
+	inactiveTabColor = lipgloss.AdaptiveColor{Light: "#8A8A8A", Dark: "#6B6B6B"}
+	inactiveTabStyle = lipgloss.NewStyle().
 				Border(inactiveTabBorder, true).
 				BorderForeground(highlightColor).
+				Foreground(inactiveTabColor).
 				AlignHorizontal(lipgloss.Center)
 	activeTabStyle = inactiveTabStyle.
 			Border(activeTabBorder, true).
+			Foreground(highlightColor).
+			Bold(true).
 			AlignHorizontal(lipgloss.Center)
 	windowStyle = lipgloss.NewStyle().
 			BorderForeground(highlightColor).

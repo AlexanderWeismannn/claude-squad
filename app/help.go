@@ -55,6 +55,11 @@ func (h helpTypeGeneral) toContent() string {
 		keyStyle.Render("r")+descStyle.Render("         - Resume a paused session"),
 		keyStyle.Render("g")+descStyle.Render("         - Open the session's pull request in your browser"),
 		"",
+		headerStyle.Render("Status & badges:"),
+		// Built by ui alongside the glyphs and styles it documents, so the legend
+		// cannot drift from the rows it describes.
+		lipgloss.JoinVertical(lipgloss.Left, ui.BadgeLegend()...),
+		"",
 		headerStyle.Render("Other:"),
 		keyStyle.Render("tab")+descStyle.Render("       - Switch between preview, diff, and terminal tabs"),
 		keyStyle.Render("shift-↓/↑")+descStyle.Render(" - Scroll in preview/diff/terminal view"),
