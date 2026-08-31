@@ -114,3 +114,37 @@ func inRange(m *Menu, want keys.KeyName, g menuGroup) bool {
 	}
 	return false
 }
+
+// Both overlay menus advertised nothing but "enter submit name", which on the
+// prompt overlay is not even true: enter acts only from the button, and the
+// branch picker behind tab is the reason that overlay exists.
+func TestOverlayMenusNameTheirKeys(t *testing.T) {
+	tests := []struct {
+		name  string
+		state MenuState
+		want  []string
+	}{
+		{"naming a session", StateNewInstance, []string{"tab", "pick branch", "esc", "cancel"}},
+		{"the prompt overlay", StatePrompt, []string{"tab", "next field", "enter", "confirm", "esc", "cancel"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := NewMenu()
+			m.SetSize(200, 1)
+			m.SetState(tt.state)
+			rendered := m.String()
+			for _, want := range tt.want {
+				require.Contains(t, rendered, want)
+			}
+		})
+	}
+}
+
+// The prompt overlay's enter does not submit a name — it confirms the form.
+func TestPromptMenuDoesNotClaimToSubmitAName(t *testing.T) {
+	m := NewMenu()
+	m.SetSize(200, 1)
+	m.SetState(StatePrompt)
+	require.NotContains(t, m.String(), "submit name")
+}

@@ -29,6 +29,9 @@ var (
 
 	tiDividerStyle = lipgloss.NewStyle().
 			Foreground(lipgloss.Color("240"))
+
+	tiHintStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color("240"))
 )
 
 // TextInputOverlay represents a text input overlay with state management.
@@ -144,6 +147,22 @@ func (t *TextInputOverlay) isBranchPicker() bool {
 		return t.FocusIndex == 2
 	}
 	return t.FocusIndex == 1
+}
+
+// FocusBranchPicker opens the overlay with the branch picker focused rather than
+// the textarea, for the caller that reached it in order to choose a branch.
+//
+// No-op without a branch picker, so the caller does not have to know which
+// constructor built the overlay.
+func (t *TextInputOverlay) FocusBranchPicker() {
+	if t.branchPicker == nil {
+		return
+	}
+	if t.profilePicker != nil && t.profilePicker.HasMultiple() {
+		t.setFocusIndex(2)
+		return
+	}
+	t.setFocusIndex(1)
 }
 
 // setFocusIndex sets the focus index and syncs focus state.
@@ -317,7 +336,19 @@ func (t *TextInputOverlay) Render() string {
 		content += divider + "\n\n"
 	}
 
-	content += tiTitleStyle.Render(t.Title) + "\n"
+	// Say how to move between the fields, beside the title. The overlay has up to
+	// four of them and nothing else announces that tab is what reaches the rest --
+	// the branch picker in particular defaults to "New branch", so a user who never
+	// presses tab never learns it is a choice at all.
+	//
+	// The title's own bottom margin is dropped and the blank line written here
+	// instead, or the hint lands below the margin rather than next to the title.
+	title := tiTitleStyle.UnsetMarginBottom().Render(t.Title)
+	if t.numStops > 2 {
+		title = lipgloss.JoinHorizontal(lipgloss.Bottom, title,
+			tiHintStyle.Render("   tab: next field · esc: cancel"))
+	}
+	content += title + "\n\n"
 	content += t.textarea.View() + "\n\n"
 
 	// Render branch picker if present, with dividers

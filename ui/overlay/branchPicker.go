@@ -167,11 +167,19 @@ var (
 func (bp *BranchPicker) Render() string {
 	var s strings.Builder
 	s.WriteString(bpLabelStyle.Render("Branch"))
+	// Unfocused, the section was a bare label over a list that looks like static
+	// text -- nothing said it could be operated, or how to reach it. Focused, the
+	// filter cursor appears but typing-to-filter and enter-to-confirm are still
+	// only discoverable by trying them.
 	if bp.focused {
 		cursor := bp.filter + "█"
 		s.WriteString(bpFilterStyle.Render(" (filter: " + cursor + ")"))
-	} else if bp.filter != "" {
-		s.WriteString(bpDimStyle.Render(" (filter: " + bp.filter + ")"))
+		s.WriteString(bpDimStyle.Render("   type to filter · ↑↓ select · enter confirm"))
+	} else {
+		if bp.filter != "" {
+			s.WriteString(bpDimStyle.Render(" (filter: " + bp.filter + ")"))
+		}
+		s.WriteString(bpDimStyle.Render("   tab to choose an existing branch"))
 	}
 	s.WriteString("\n\n")
 

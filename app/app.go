@@ -468,6 +468,27 @@ func (m *home) handleKeyPress(msg tea.KeyMsg) (mod tea.Model, cmd tea.Cmd) {
 			if err := instance.SetTitle(instance.Title + " "); err != nil {
 				return m, m.handleError(err)
 			}
+		case tea.KeyTab:
+			// The branch picker used to be reachable only through N ("new with
+			// prompt"), whose name says nothing about branches -- so the ordinary
+			// way to start a session offered no way to start it on an existing
+			// one. Tab was a no-op here, so this costs nothing: enter still
+			// creates on a new branch in the same two keystrokes as before, and
+			// tab is the opt-in for anyone who wants to choose.
+			//
+			// It opens the same overlay N does rather than a second branch-only
+			// variant, focused on the picker instead of the prompt. The prompt may
+			// be left blank -- an empty one is never sent.
+			if len(instance.Title) == 0 {
+				return m, m.handleError(fmt.Errorf("title cannot be empty"))
+			}
+			m.promptAfterName = false
+			m.state = statePrompt
+			m.menu.SetState(ui.StatePrompt)
+			m.textInputOverlay = m.newPromptOverlay()
+			m.textInputOverlay.FocusBranchPicker()
+			initialSearch := m.runBranchSearch("", m.textInputOverlay.BranchFilterVersion())
+			return m, tea.Batch(tea.WindowSize(), initialSearch)
 		case tea.KeyEsc:
 			m.list.Kill()
 			m.state = stateDefault

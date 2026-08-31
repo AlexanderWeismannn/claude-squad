@@ -20,6 +20,17 @@ const (
 	KeyTab        // Tab is a special keybinding for switching between panes.
 	KeySubmitName // SubmitName is a special keybinding for submitting the name of a new instance.
 
+	// Menu-only labels. These name what a key does in one particular overlay,
+	// where the global binding's own description would be wrong -- tab does not
+	// "switch tab" while naming a session. Deliberately absent from
+	// GlobalKeyStringsMap: they are captions, not a second binding for a key that
+	// is already handled, and registering them would make the menu highlight the
+	// wrong entry.
+	KeyPickBranch // tab, on the name prompt: choose an existing branch
+	KeyNextField  // tab, in an overlay: move to the next field
+	KeyConfirm    // enter, in an overlay: submit the form
+	KeyCancel     // esc: back out of the overlay
+
 	KeyCheckout
 	KeyResume
 	KeyPrompt // New key for entering a prompt
@@ -136,5 +147,22 @@ var GlobalkeyBindings = map[KeyName]key.Binding{
 	KeySubmitName: key.NewBinding(
 		key.WithKeys("enter"),
 		key.WithHelp("enter", "submit name"),
+	),
+
+	KeyPickBranch: key.NewBinding(
+		key.WithKeys("tab"),
+		key.WithHelp("tab", "pick branch"),
+	),
+	KeyNextField: key.NewBinding(
+		key.WithKeys("tab"),
+		key.WithHelp("tab", "next field"),
+	),
+	KeyConfirm: key.NewBinding(
+		key.WithKeys("enter"),
+		key.WithHelp("enter", "confirm"),
+	),
+	KeyCancel: key.NewBinding(
+		key.WithKeys("esc"),
+		key.WithHelp("esc", "cancel"),
 	),
 }

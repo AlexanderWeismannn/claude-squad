@@ -41,6 +41,32 @@ func (p *PreviewPane) SetSize(width, maxHeight int) {
 	p.viewport.Height = maxHeight
 }
 
+// newInstanceHint is the copy shown while a new session is being named.
+//
+// It used to say only "Please enter a name for the instance." — which left the
+// two things worth knowing at that moment unsaid: that enter starts the session
+// on a fresh branch, and that an existing branch can be chosen instead. The
+// second was reachable only via N, and nothing anywhere said so.
+//
+// Joined left so the keys line up as a block; the caller centres the block as a
+// whole.
+func newInstanceHint() string {
+	key := lipgloss.NewStyle().Foreground(lipgloss.Color("62")).Bold(true)
+	desc := lipgloss.NewStyle().Foreground(lipgloss.Color("246"))
+
+	row := func(k, d string) string {
+		return lipgloss.JoinHorizontal(lipgloss.Left, key.Width(8).Render(k), desc.Render(d))
+	}
+
+	return lipgloss.JoinVertical(lipgloss.Left,
+		desc.Render("Name the new session, then:"),
+		"",
+		row("enter", "start it on a new branch"),
+		row("tab", "pick an existing branch instead"),
+		row("esc", "cancel"),
+	)
+}
+
 // setFallbackState sets the preview state with fallback text and a message
 func (p *PreviewPane) setFallbackState(message string) {
 	p.previewState = previewState{
@@ -102,7 +128,7 @@ func (p *PreviewPane) UpdateContent(instance *session.Instance) error {
 		// Always update the preview state with content, even if empty
 		// This ensures that newly created instances will display their content immediately
 		if len(content) == 0 && !instance.Started() {
-			p.setFallbackState("Please enter a name for the instance.")
+			p.setFallbackState(newInstanceHint())
 		} else {
 			// Update the preview state with the current content
 			p.previewState = previewState{

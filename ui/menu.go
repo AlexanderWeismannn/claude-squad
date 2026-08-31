@@ -73,8 +73,12 @@ type Menu struct {
 }
 
 var defaultMenuOptions = []keys.KeyName{keys.KeyNew, keys.KeyPrompt, keys.KeyHelp, keys.KeyQuit}
-var newInstanceMenuOptions = []keys.KeyName{keys.KeySubmitName}
-var promptMenuOptions = []keys.KeyName{keys.KeySubmitName}
+
+// Both overlay menus used to advertise nothing but "enter submit name", which on
+// the prompt overlay is not even true -- enter submits only from the button, and
+// the branch picker it hides behind tab was the whole reason the overlay existed.
+var newInstanceMenuOptions = []keys.KeyName{keys.KeySubmitName, keys.KeyPickBranch, keys.KeyCancel}
+var promptMenuOptions = []keys.KeyName{keys.KeyNextField, keys.KeyConfirm, keys.KeyCancel}
 
 func NewMenu() *Menu {
 	m := &Menu{
@@ -135,9 +139,11 @@ func (m *Menu) updateOptions() {
 			m.setEmptyOptions()
 		}
 	case StateNewInstance:
-		m.setOptions(newInstanceMenuOptions, []menuGroup{{0, len(newInstanceMenuOptions)}}, -1)
+		// Every option in these two is an action, so the whole row is the action
+		// group -- there is no navigation or system key to set them apart from.
+		m.setOptions(newInstanceMenuOptions, []menuGroup{{0, len(newInstanceMenuOptions)}}, 0)
 	case StatePrompt:
-		m.setOptions(promptMenuOptions, []menuGroup{{0, len(promptMenuOptions)}}, -1)
+		m.setOptions(promptMenuOptions, []menuGroup{{0, len(promptMenuOptions)}}, 0)
 	}
 }
 
