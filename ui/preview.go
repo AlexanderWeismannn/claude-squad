@@ -59,10 +59,10 @@ func newInstanceHint() string {
 	}
 
 	return lipgloss.JoinVertical(lipgloss.Left,
-		desc.Render("Name the new session, then:"),
+		desc.Render("Name the new session — or press tab to pick a branch:"),
 		"",
 		row("enter", "start it on a new branch"),
-		row("tab", "pick an existing branch instead"),
+		row("tab", "browse existing branches — takes the branch's name"),
 		row("esc", "cancel"),
 	)
 }

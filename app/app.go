@@ -479,14 +479,14 @@ func (m *home) handleKeyPress(msg tea.KeyMsg) (mod tea.Model, cmd tea.Cmd) {
 			// It opens the same overlay N does rather than a second branch-only
 			// variant, focused on the picker instead of the prompt. The prompt may
 			// be left blank -- an empty one is never sent.
-			if len(instance.Title) == 0 {
-				return m, m.handleError(fmt.Errorf("title cannot be empty"))
-			}
+			//
+			// The name may be blank too: when you are opening an existing branch
+			// the branch name is the name you would have typed, so requiring one
+			// first is pure friction. It is filled in from the branch on submit.
 			m.promptAfterName = false
 			m.state = statePrompt
 			m.menu.SetState(ui.StatePrompt)
-			m.textInputOverlay = m.newPromptOverlay()
-			m.textInputOverlay.FocusBranchPicker()
+			m.textInputOverlay = m.newBranchOverlay()
 			initialSearch := m.runBranchSearch("", m.textInputOverlay.BranchFilterVersion())
 			return m, tea.Batch(tea.WindowSize(), initialSearch)
 		case tea.KeyEsc:
@@ -528,6 +528,23 @@ func (m *home) handleKeyPress(msg tea.KeyMsg) (mod tea.Model, cmd tea.Cmd) {
 				prompt := m.textInputOverlay.GetValue()
 				selectedBranch := m.textInputOverlay.GetSelectedBranch()
 				selectedProgram := m.textInputOverlay.GetSelectedProgram()
+
+				// A session reached by tabbing straight to the branch picker has no
+				// name yet, and the branch it is opening is the name anyone would
+				// have typed. Refusing the submit keeps the overlay up with the
+				// picker focused, so the fix is one keypress away rather than a
+				// cancelled session.
+				if !selected.Started() && selected.Title == "" {
+					title, err := titleForBranch(selectedBranch, m.list.GetInstances())
+					if err == nil {
+						err = selected.SetTitle(title)
+					}
+					if err != nil {
+						m.textInputOverlay.Submitted = false
+						m.textInputOverlay.FocusBranchPicker()
+						return m, m.handleError(err)
+					}
+				}
 
 				if !selected.Started() {
 					// Shift+N flow: instance not started yet — set branch, start, then send prompt
@@ -1053,6 +1070,37 @@ func (m *home) handleError(err error) tea.Cmd {
 
 func (m *home) newPromptOverlay() *overlay.TextInputOverlay {
 	return overlay.NewTextInputOverlayWithBranchPicker("Enter prompt", "", m.appConfig.GetProfiles())
+}
+
+// newBranchOverlay is the same overlay reached by tabbing from the name prompt to
+// choose a branch. It opens on the picker, and its title says the prompt is
+// optional -- arriving here without a name, the textarea is the one field that
+// looks like it might be asking for one.
+func (m *home) newBranchOverlay() *overlay.TextInputOverlay {
+	o := overlay.NewTextInputOverlayWithBranchPicker("Enter prompt (optional)", "", m.appConfig.GetProfiles())
+	o.FocusBranchPicker()
+	return o
+}
+
+// titleForBranch names a session after the branch it is opening.
+//
+// The branch name is used verbatim: the 32-character cap on the name prompt is a
+// typing convenience, not a constraint on the value -- the list truncates a long
+// title for display already -- and a title that is exactly the branch is what
+// makes the duplicate check below mean "you already have a session on this
+// branch" rather than "you happened to pick the same words".
+func titleForBranch(branch string, existing []*session.Instance) (string, error) {
+	if branch == "" {
+		return "", fmt.Errorf("type a name for the session, or pick an existing branch to take its name from")
+	}
+	// Title is the storage key and the tmux session name, so a collision would
+	// otherwise surface much later as "tmux session already exists".
+	for _, inst := range existing {
+		if inst.Title == branch {
+			return "", fmt.Errorf("a session for branch %q already exists", branch)
+		}
+	}
+	return branch, nil
 }
 
 // cancelPromptOverlay cancels the prompt overlay, cleaning up unstarted instances.

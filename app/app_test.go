@@ -464,3 +464,49 @@ func TestConfirmationModalVisualAppearance(t *testing.T) {
 	// Test that the danger indicator is preserved
 	assert.Contains(t, rendered, "[!")
 }
+
+// Tabbing straight to the branch picker leaves the session unnamed, and the
+// branch it opens is the name anyone would have typed — so the name is derived
+// rather than demanded.
+func TestTitleForBranch(t *testing.T) {
+	existing := func(titles ...string) []*session.Instance {
+		out := make([]*session.Instance, 0, len(titles))
+		for _, title := range titles {
+			inst, err := session.NewInstance(session.InstanceOptions{Title: title, Path: ".", Program: "echo"})
+			require.NoError(t, err)
+			out = append(out, inst)
+		}
+		return out
+	}
+
+	t.Run("takes the branch name verbatim", func(t *testing.T) {
+		// Not truncated to the name prompt's 32 characters: that is a typing
+		// convenience, and the list truncates a long title for display already.
+		long := "TASK-5602_delegation-and-admin-invite-authz"
+		title, err := titleForBranch(long, nil)
+		require.NoError(t, err)
+		require.Equal(t, long, title)
+	})
+
+	t.Run("refuses when no branch was chosen", func(t *testing.T) {
+		// What "New branch (from HEAD)" reports. With no name typed either there
+		// is nothing to derive from, so the submit has to be refused.
+		_, err := titleForBranch("", existing())
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "type a name")
+	})
+
+	t.Run("refuses a branch that already has a session", func(t *testing.T) {
+		// Caught here rather than surfacing later as "tmux session already
+		// exists": Title is both the storage key and the tmux session name.
+		_, err := titleForBranch("TASK-5636-Vis-6", existing("other", "TASK-5636-Vis-6"))
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "already exists")
+	})
+
+	t.Run("allows a branch whose name no session is using", func(t *testing.T) {
+		title, err := titleForBranch("TASK-5636-Vis-6", existing("other"))
+		require.NoError(t, err)
+		require.Equal(t, "TASK-5636-Vis-6", title)
+	})
+}
