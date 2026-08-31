@@ -1,6 +1,7 @@
 package overlay
 
 import (
+	"claude-squad/theme"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 )
@@ -22,18 +23,19 @@ type ConfirmationOverlay struct {
 	// Custom cancel key (defaults to 'n')
 	CancelKey string
 	// Custom styling options
-	borderColor lipgloss.Color
+	borderColor lipgloss.TerminalColor
 }
 
 // NewConfirmationOverlay creates a new confirmation dialog overlay with the given message
 func NewConfirmationOverlay(message string) *ConfirmationOverlay {
 	return &ConfirmationOverlay{
-		Dismissed:   false,
-		message:     message,
-		width:       50, // Default width
-		ConfirmKey:  "y",
-		CancelKey:   "n",
-		borderColor: lipgloss.Color("#de613e"), // Red color for confirmations
+		Dismissed:  false,
+		message:    message,
+		width:      50, // Default width
+		ConfirmKey: "y",
+		CancelKey:  "n",
+		// Danger, because every confirmation is guarding something destructive.
+		borderColor: theme.Color(theme.Danger),
 	}
 }
 
@@ -83,7 +85,7 @@ func (c *ConfirmationOverlay) SetWidth(width int) {
 }
 
 // SetBorderColor sets the border color of the confirmation overlay
-func (c *ConfirmationOverlay) SetBorderColor(color lipgloss.Color) {
+func (c *ConfirmationOverlay) SetBorderColor(color lipgloss.TerminalColor) {
 	c.borderColor = color
 }
 

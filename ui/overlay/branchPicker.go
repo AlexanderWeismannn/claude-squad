@@ -1,6 +1,7 @@
 package overlay
 
 import (
+	"claude-squad/theme"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -169,18 +170,18 @@ func (bp *BranchPicker) IsNoWorktreeSelected() bool {
 
 var (
 	bpLabelStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("62")).
+			Foreground(theme.Color(theme.Accent)).
 			Bold(true)
 
 	bpFilterStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("7"))
+			Foreground(theme.Color(theme.Muted))
 
 	bpSelectedStyle = lipgloss.NewStyle().
-			Background(lipgloss.Color("62")).
-			Foreground(lipgloss.Color("0"))
+			Background(theme.Color(theme.Accent)).
+			Foreground(theme.Color(theme.AccentText))
 
 	bpDimStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("240"))
+			Foreground(theme.Color(theme.Subtle))
 )
 
 // Render renders the branch picker.

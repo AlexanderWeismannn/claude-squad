@@ -2,6 +2,7 @@ package ui
 
 import (
 	"claude-squad/session"
+	"claude-squad/theme"
 	"fmt"
 	"strings"
 
@@ -9,8 +10,20 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
-var previewPaneStyle = lipgloss.NewStyle().
-	Foreground(lipgloss.AdaptiveColor{Light: "#1a1a1a", Dark: "#dddddd"})
+var previewPaneStyle, previewFooterStyle, pausedNoticeStyle lipgloss.Style
+var hintKeyStyle, hintDescStyle lipgloss.Style
+
+func init() { theme.OnChange(applyPreviewTheme) }
+
+func applyPreviewTheme() {
+	previewPaneStyle = lipgloss.NewStyle().Foreground(theme.Color(theme.Text))
+	previewFooterStyle = lipgloss.NewStyle().Foreground(theme.Color(theme.Muted))
+	// Warning rather than Text: the paused notice names the key that undoes it,
+	// and it is the one line in the pane asking to be acted on.
+	pausedNoticeStyle = lipgloss.NewStyle().Foreground(theme.Color(theme.Warning))
+	hintKeyStyle = lipgloss.NewStyle().Foreground(theme.Color(theme.Accent)).Bold(true)
+	hintDescStyle = lipgloss.NewStyle().Foreground(theme.Color(theme.Muted))
+}
 
 type PreviewPane struct {
 	width  int
@@ -51,8 +64,7 @@ func (p *PreviewPane) SetSize(width, maxHeight int) {
 // Joined left so the keys line up as a block; the caller centres the block as a
 // whole.
 func newInstanceHint() string {
-	key := lipgloss.NewStyle().Foreground(lipgloss.Color("62")).Bold(true)
-	desc := lipgloss.NewStyle().Foreground(lipgloss.Color("246"))
+	key, desc := hintKeyStyle, hintDescStyle
 
 	row := func(k, d string) string {
 		return lipgloss.JoinHorizontal(lipgloss.Left, key.Width(8).Render(k), desc.Render(d))
@@ -88,11 +100,7 @@ func (p *PreviewPane) UpdateContent(instance *session.Instance) error {
 		p.setFallbackState(lipgloss.JoinVertical(lipgloss.Center,
 			"Session is paused. Press 'r' to resume.",
 			"",
-			lipgloss.NewStyle().
-				Foreground(lipgloss.AdaptiveColor{
-					Light: "#FFD700",
-					Dark:  "#FFD700",
-				}).
+			pausedNoticeStyle.
 				Render(fmt.Sprintf(
 					"The instance can be checked out at '%s' (copied to your clipboard)",
 					instance.Branch,
@@ -113,8 +121,7 @@ func (p *PreviewPane) UpdateContent(instance *session.Instance) error {
 		}
 
 		// Set content in the viewport
-		footer := lipgloss.NewStyle().
-			Foreground(lipgloss.AdaptiveColor{Light: "#808080", Dark: "#808080"}).
+		footer := previewFooterStyle.
 			Render("ESC to exit scroll mode")
 
 		p.viewport.SetContent(lipgloss.JoinVertical(lipgloss.Left, content, footer))
@@ -222,8 +229,7 @@ func (p *PreviewPane) ScrollUp(instance *session.Instance) error {
 		}
 
 		// Set content in the viewport
-		footer := lipgloss.NewStyle().
-			Foreground(lipgloss.AdaptiveColor{Light: "#808080", Dark: "#808080"}).
+		footer := previewFooterStyle.
 			Render("ESC to exit scroll mode")
 
 		contentWithFooter := lipgloss.JoinVertical(lipgloss.Left, content, footer)
@@ -255,8 +261,7 @@ func (p *PreviewPane) ScrollDown(instance *session.Instance) error {
 		}
 
 		// Set content in the viewport
-		footer := lipgloss.NewStyle().
-			Foreground(lipgloss.AdaptiveColor{Light: "#808080", Dark: "#808080"}).
+		footer := previewFooterStyle.
 			Render("ESC to exit scroll mode")
 
 		contentWithFooter := lipgloss.JoinVertical(lipgloss.Left, content, footer)

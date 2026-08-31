@@ -2,6 +2,7 @@ package overlay
 
 import (
 	"claude-squad/config"
+	"claude-squad/theme"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/textarea"
@@ -12,27 +13,32 @@ import (
 var (
 	tiStyle = lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
-		BorderForeground(lipgloss.Color("62")).
 		Padding(1, 2)
-
-	tiTitleStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("62")).
-			Bold(true).
-			MarginBottom(1)
-
-	tiButtonStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("7"))
-
-	tiFocusedButtonStyle = lipgloss.NewStyle().
-				Background(lipgloss.Color("62")).
-				Foreground(lipgloss.Color("0"))
-
-	tiDividerStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("240"))
-
-	tiHintStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("240"))
 )
+
+var (
+	tiTitleStyle         lipgloss.Style
+	tiButtonStyle        lipgloss.Style
+	tiFocusedButtonStyle lipgloss.Style
+	tiDividerStyle       lipgloss.Style
+	tiHintStyle          lipgloss.Style
+)
+
+func init() { theme.OnChange(applyTextInputTheme) }
+
+func applyTextInputTheme() {
+	tiStyle = tiStyle.BorderForeground(theme.Color(theme.Accent))
+	tiTitleStyle = lipgloss.NewStyle().
+		Foreground(theme.Color(theme.Accent)).
+		Bold(true).
+		MarginBottom(1)
+	tiButtonStyle = lipgloss.NewStyle().Foreground(theme.Color(theme.Muted))
+	tiFocusedButtonStyle = lipgloss.NewStyle().
+		Background(theme.Color(theme.Accent)).
+		Foreground(theme.Color(theme.AccentText))
+	tiDividerStyle = lipgloss.NewStyle().Foreground(theme.Color(theme.Subtle))
+	tiHintStyle = lipgloss.NewStyle().Foreground(theme.Color(theme.Subtle))
+}
 
 // TextInputOverlay represents a text input overlay with state management.
 type TextInputOverlay struct {

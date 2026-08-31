@@ -2,6 +2,7 @@ package overlay
 
 import (
 	"bytes"
+	"claude-squad/theme"
 	"regexp"
 	"strings"
 
@@ -102,7 +103,7 @@ func PlaceOverlay(
 	// Handle shadow if enabled
 	if shadow {
 		// Define shadow style and character
-		shadowStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#333333"))
+		shadowStyle := lipgloss.NewStyle().Foreground(theme.Color(theme.Subtle))
 		shadowChar := shadowStyle.Render("░")
 
 		// Create shadow string with same dimensions as foreground

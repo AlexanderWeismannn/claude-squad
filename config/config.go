@@ -2,6 +2,7 @@ package config
 
 import (
 	"claude-squad/log"
+	"claude-squad/theme"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -44,6 +45,13 @@ type Config struct {
 	BranchPrefix string `json:"branch_prefix"`
 	// Profiles is a list of named program profiles.
 	Profiles []Profile `json:"profiles,omitempty"`
+	// Theme names a built-in colour palette. Empty or "default" keeps the one the
+	// interface ships with; an unknown name warns and falls back to it, because a
+	// typo in a decoration is no reason to refuse to start.
+	Theme string `json:"theme,omitempty"`
+	// Colors overrides individual roles on top of Theme. A value is either a bare
+	// colour used for both terminal backgrounds, or {"light": …, "dark": …}.
+	Colors map[string]theme.Pair `json:"colors,omitempty"`
 	// PreserveBranchCase keeps the case of a new session's branch name instead of
 	// lower-casing it. Off by default: two sessions differing only in case would
 	// produce two branches a case-insensitive filesystem cannot hold at once, since
@@ -109,6 +117,7 @@ func DefaultConfig() *Config {
 		AutoYes:            false,
 		DaemonPollInterval: 1000,
 		GitHubCIStatus:     boolPtr(true),
+		Theme:              "default",
 		BranchPrefix: func() string {
 			user, err := user.Current()
 			if err != nil || user == nil || user.Username == "" {

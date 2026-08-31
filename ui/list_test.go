@@ -4,7 +4,9 @@ import (
 	"claude-squad/session"
 	"claude-squad/session/ci"
 	"claude-squad/session/git"
+	"claude-squad/theme"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -439,3 +441,33 @@ func mustAbs(t *testing.T, p string) string {
 	require.NoError(t, err)
 	return abs
 }
+
+// The styles hold a copy of their colour, so a theme only takes effect if the
+// rebuild hooks registered in init actually run. Without that this whole feature
+// would configure cleanly and change nothing on screen.
+func TestThemeChangeReachesTheRenderedRow(t *testing.T) {
+	previous := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	before := theme.Current()
+	t.Cleanup(func() {
+		theme.Set(before)
+		lipgloss.SetColorProfile(previous)
+	})
+
+	r, inst := newTestRenderer(t, 80, "TASK-1", ci.Status{State: ci.StateSuccess, PRNumber: 1})
+	base := r.Render(inst, 1, true, false)
+
+	dracula, ok := theme.Builtin("dracula")
+	require.True(t, ok)
+	theme.Set(dracula)
+	themed := r.Render(inst, 1, true, false)
+
+	require.NotEqual(t, base, themed, "the theme did not reach the rendered row")
+	// The change must be colour only: a palette cannot move a character.
+	require.Equal(t, stripANSI(base), stripANSI(themed))
+	require.Contains(t, themed, "80;250;123", "dracula's success green (#50fa7b) should be in the passing badge")
+}
+
+var ansiPattern = regexp.MustCompile(`\x1b\[[0-9;]*m`)
+
+func stripANSI(s string) string { return ansiPattern.ReplaceAllString(s, "") }

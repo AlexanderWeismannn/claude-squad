@@ -2,6 +2,7 @@ package ui
 
 import (
 	"claude-squad/keys"
+	"claude-squad/theme"
 	"strings"
 
 	"claude-squad/session"
@@ -9,28 +10,20 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
-var keyStyle = lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{
-	Light: "#655F5F",
-	Dark:  "#7F7A7A",
-})
+var keyStyle, descStyle, sepStyle, actionGroupStyle, menuStyle lipgloss.Style
 
-var descStyle = lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{
-	Light: "#7A7474",
-	Dark:  "#9C9494",
-})
+func init() { theme.OnChange(applyMenuTheme) }
 
-var sepStyle = lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{
-	Light: "#DDDADA",
-	Dark:  "#3C3C3C",
-})
-
-var actionGroupStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("99"))
+func applyMenuTheme() {
+	keyStyle = lipgloss.NewStyle().Foreground(theme.Color(theme.Muted))
+	descStyle = lipgloss.NewStyle().Foreground(theme.Color(theme.Muted))
+	sepStyle = lipgloss.NewStyle().Foreground(theme.Color(theme.Subtle))
+	actionGroupStyle = lipgloss.NewStyle().Foreground(theme.Color(theme.Accent))
+	menuStyle = lipgloss.NewStyle().Foreground(theme.Color(theme.Accent))
+}
 
 var separator = " • "
 var verticalSeparator = " │ "
-
-var menuStyle = lipgloss.NewStyle().
-	Foreground(lipgloss.Color("205"))
 
 // MenuState represents different states the menu can be in
 type MenuState int

@@ -2,6 +2,7 @@ package overlay
 
 import (
 	"claude-squad/config"
+	"claude-squad/theme"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -72,15 +73,15 @@ func (pp *ProfilePicker) HasMultiple() bool {
 
 var (
 	ppLabelStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("62")).
+			Foreground(theme.Color(theme.Accent)).
 			Bold(true)
 
 	ppSelectedStyle = lipgloss.NewStyle().
-			Background(lipgloss.Color("62")).
-			Foreground(lipgloss.Color("0"))
+			Background(theme.Color(theme.Accent)).
+			Foreground(theme.Color(theme.AccentText))
 
 	ppDimStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("240"))
+			Foreground(theme.Color(theme.Subtle))
 )
 
 // Render renders the profile picker.

@@ -4,6 +4,7 @@ import (
 	"claude-squad/log"
 	"claude-squad/session"
 	"claude-squad/session/ci"
+	"claude-squad/theme"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -49,79 +50,79 @@ const (
 	ciApprovedIcon = "★"
 )
 
-var readyStyle = lipgloss.NewStyle().
-	Foreground(lipgloss.AdaptiveColor{Light: "#51bd73", Dark: "#51bd73"})
+var readyStyle, addedLinesStyle, removedLinesStyle lipgloss.Style
 
-var addedLinesStyle = lipgloss.NewStyle().
-	Foreground(lipgloss.AdaptiveColor{Light: "#51bd73", Dark: "#51bd73"})
+// theme.Warning is the one CI state with no other use; success, failure and
+// no-PR share their colours with the diff stats and the paused style, so the
+// badge introduces no hue the list does not already use elsewhere.
+var ciPendingStyle lipgloss.Style
 
-var removedLinesStyle = lipgloss.NewStyle().
-	Foreground(lipgloss.Color("#de613e"))
+// theme.Special: a merged pull request is neither pass nor fail, and the default
+// palette gives it the violet GitHub itself uses so it reads as "landed".
+var ciMergedStyle lipgloss.Style
 
-// Amber for "still running": the one CI state with no existing colour in the
-// palette. Success, failure and no-PR reuse addedLinesStyle, removedLinesStyle
-// and pausedStyle, so the badge introduces no colour the list does not already
-// use elsewhere.
-var ciPendingStyle = lipgloss.NewStyle().
-	Foreground(lipgloss.AdaptiveColor{Light: "#b8860b", Dark: "#e3b341"})
+var pausedStyle, titleStyle, listDescStyle lipgloss.Style
 
-// Violet for a merged pull request, matching the colour GitHub itself uses for
-// the state, so it reads as "landed" rather than as another shade of pass/fail.
-var ciMergedStyle = lipgloss.NewStyle().
-	Foreground(lipgloss.AdaptiveColor{Light: "#8250df", Dark: "#a371f7"})
-
-var pausedStyle = lipgloss.NewStyle().
-	Foreground(lipgloss.AdaptiveColor{Light: "#888888", Dark: "#888888"})
-
-var titleStyle = lipgloss.NewStyle().
-	Padding(1, 1, 0, 1).
-	Foreground(lipgloss.AdaptiveColor{Light: "#1a1a1a", Dark: "#dddddd"})
-
-var listDescStyle = lipgloss.NewStyle().
-	Padding(0, 1, 1, 1).
-	Foreground(lipgloss.AdaptiveColor{Light: "#A49FA5", Dark: "#777777"})
-
-// The selected row's colours. Both were fixed rather than adaptive: a #dde4f0
-// background with near-black text whatever the terminal, which on a dark theme
-// draws a bright slab five lines tall. The pair has to move together — an
-// adaptive background with the old fixed foreground would render the row's text
-// near-black on near-black.
-var selectedBg = lipgloss.AdaptiveColor{Light: "#dde4f0", Dark: "#2b3040"}
-var selectedFg = lipgloss.AdaptiveColor{Light: "#1a1a1a", Dark: "#e8eaf0"}
-
-// The accent bar carries the selection a second time, in shape rather than
-// brightness, so the background no longer has to shout to be seen. It reuses the
-// violet the tab bar already highlights with.
-var selectionAccent = lipgloss.AdaptiveColor{Light: "#874BFD", Dark: "#7D56F4"}
+// The selected row's colours are their own pair of roles rather than a shade of
+// the accent: they have to contrast with each other, which no single hue can
+// guarantee across every theme.
+var selectedBg, selectedFg, selectionAccent lipgloss.TerminalColor
 
 var accentBorder = lipgloss.Border{Left: "▌"}
 
 // Left padding drops to 0 where the border is added, so the bar occupies the
 // column the padding used to and the row's total width is unchanged — the
 // unselected styles keep their padding and the two stay aligned.
-var selectedTitleStyle = lipgloss.NewStyle().
-	Padding(1, 1, 0, 0).
-	Border(accentBorder, false, false, false, true).
-	BorderForeground(selectionAccent).
-	BorderBackground(selectedBg).
-	Background(selectedBg).
-	Foreground(selectedFg)
+var selectedTitleStyle, selectedDescStyle lipgloss.Style
 
-var selectedDescStyle = lipgloss.NewStyle().
-	Padding(0, 1, 1, 0).
-	Border(accentBorder, false, false, false, true).
-	BorderForeground(selectionAccent).
-	BorderBackground(selectedBg).
-	Background(selectedBg).
-	Foreground(selectedFg)
+var mainTitle, autoYesStyle lipgloss.Style
 
-var mainTitle = lipgloss.NewStyle().
-	Background(lipgloss.Color("62")).
-	Foreground(lipgloss.Color("230"))
+// Styles hold a copy of their colour, so a theme change has to rebuild them
+// rather than be re-read. Registered here so a package added later cannot be
+// left drawing the old palette.
+func init() { theme.OnChange(applyListTheme) }
 
-var autoYesStyle = lipgloss.NewStyle().
-	Background(lipgloss.Color("#dde4f0")).
-	Foreground(lipgloss.Color("#1a1a1a"))
+func applyListTheme() {
+	readyStyle = lipgloss.NewStyle().Foreground(theme.Color(theme.Success))
+	addedLinesStyle = lipgloss.NewStyle().Foreground(theme.Color(theme.Success))
+	removedLinesStyle = lipgloss.NewStyle().Foreground(theme.Color(theme.Danger))
+	ciPendingStyle = lipgloss.NewStyle().Foreground(theme.Color(theme.Warning))
+	ciMergedStyle = lipgloss.NewStyle().Foreground(theme.Color(theme.Special))
+	pausedStyle = lipgloss.NewStyle().Foreground(theme.Color(theme.Muted))
+
+	titleStyle = lipgloss.NewStyle().
+		Padding(1, 1, 0, 1).
+		Foreground(theme.Color(theme.Text))
+	listDescStyle = lipgloss.NewStyle().
+		Padding(0, 1, 1, 1).
+		Foreground(theme.Color(theme.Muted))
+
+	selectedBg = theme.Color(theme.SelectionBg)
+	selectedFg = theme.Color(theme.SelectionFg)
+	selectionAccent = theme.Color(theme.Accent)
+
+	selectedTitleStyle = lipgloss.NewStyle().
+		Padding(1, 1, 0, 0).
+		Border(accentBorder, false, false, false, true).
+		BorderForeground(selectionAccent).
+		BorderBackground(selectedBg).
+		Background(selectedBg).
+		Foreground(selectedFg)
+	selectedDescStyle = lipgloss.NewStyle().
+		Padding(0, 1, 1, 0).
+		Border(accentBorder, false, false, false, true).
+		BorderForeground(selectionAccent).
+		BorderBackground(selectedBg).
+		Background(selectedBg).
+		Foreground(selectedFg)
+
+	mainTitle = lipgloss.NewStyle().
+		Background(theme.Color(theme.Accent)).
+		Foreground(theme.Color(theme.AccentText))
+	autoYesStyle = lipgloss.NewStyle().
+		Background(theme.Color(theme.SelectionBg)).
+		Foreground(theme.Color(theme.SelectionFg))
+}
 
 type List struct {
 	items         []*session.Instance

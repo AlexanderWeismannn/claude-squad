@@ -1,6 +1,9 @@
 package main
 
 import (
+	"claude-squad/theme"
+	"strings"
+
 	"claude-squad/app"
 	cmd2 "claude-squad/cmd"
 	"claude-squad/config"
@@ -12,6 +15,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/charmbracelet/lipgloss"
 	"os"
 	"path/filepath"
 
@@ -50,6 +54,16 @@ var (
 			}
 
 			cfg := config.LoadConfig()
+
+			// Install the palette before anything renders. Warnings are logged
+			// rather than fatal: a theme is decoration, and refusing to start over a
+			// misspelled colour would be wildly out of proportion -- but they must
+			// be recorded, or a misspelled role silently does nothing at all.
+			palette, warnings := theme.Resolve(cfg.Theme, cfg.Colors)
+			for _, warning := range warnings {
+				log.WarningLog.Printf("theme: %v", warning)
+			}
+			theme.Set(palette)
 
 			// Program flag overrides config
 			program := cfg.GetProgram()
@@ -135,6 +149,52 @@ var (
 		},
 	}
 
+	// themesCmd renders each theme in its own colours, which is the only way to
+	// choose one: a list of names tells you nothing about what they look like.
+	themesCmd = &cobra.Command{
+		Use:   "themes",
+		Short: "List the built-in colour themes",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			log.Initialize(false)
+			defer log.Close()
+
+			cfg := config.LoadConfig()
+			active := strings.ToLower(strings.TrimSpace(cfg.Theme))
+			if active == "" {
+				active = "default"
+			}
+
+			out := cmd.OutOrStdout()
+			for _, name := range theme.Names() {
+				palette, _ := theme.Builtin(name)
+				theme.Set(palette)
+
+				marker := "  "
+				if name == active {
+					marker = "→ "
+				}
+				label := lipgloss.NewStyle().Bold(true).
+					Foreground(theme.Color(theme.Accent)).Render(fmt.Sprintf("%-11s", name))
+
+				var swatch strings.Builder
+				for _, role := range theme.Roles {
+					swatch.WriteString(lipgloss.NewStyle().
+						Background(theme.Color(role)).Render("  "))
+				}
+				fmt.Fprintf(out, "%s%s %s\n", marker, label, swatch.String())
+			}
+
+			configDir, err := config.GetConfigDir()
+			if err != nil {
+				configDir = "your config directory"
+			}
+			fmt.Fprintf(out, "\nSet one with \"theme\": \"<name>\" in %s/config.json\n", configDir)
+			fmt.Fprintf(out, "Override single colours with \"colors\": {\"accent\": \"#ff79c6\"}\n")
+			fmt.Fprintf(out, "Roles: %s\n", strings.Join(roleNames(), ", "))
+			return nil
+		},
+	}
+
 	versionCmd = &cobra.Command{
 		Use:   "version",
 		Short: "Print the version number",
@@ -159,6 +219,7 @@ func init() {
 		panic(err)
 	}
 
+	rootCmd.AddCommand(themesCmd)
 	rootCmd.AddCommand(debugCmd)
 	rootCmd.AddCommand(versionCmd)
 	rootCmd.AddCommand(resetCmd)
@@ -172,4 +233,13 @@ func main() {
 	if err := rootCmd.Execute(); err != nil {
 		fmt.Println(err)
 	}
+}
+
+// roleNames lists the overridable colour roles for the themes command.
+func roleNames() []string {
+	out := make([]string, 0, len(theme.Roles))
+	for _, role := range theme.Roles {
+		out = append(out, string(role))
+	}
+	return out
 }

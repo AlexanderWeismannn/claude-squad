@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"claude-squad/theme"
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
@@ -17,11 +18,15 @@ type ErrBox struct {
 const errIcon = "✗ "
 
 // Pure #FF0000 is harsher than anything else on screen and reads as a crash
-// rather than as "that did not work". This is the red the diff stats already use.
-var errStyle = lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{
-	Light: "#c0392b",
-	Dark:  "#de613e",
-})
+// rather than as "that did not work". theme.Danger is the red the diff stats and
+// the failing-build glyph already use.
+var errStyle lipgloss.Style
+
+func init() { theme.OnChange(applyErrTheme) }
+
+func applyErrTheme() {
+	errStyle = lipgloss.NewStyle().Foreground(theme.Color(theme.Danger))
+}
 
 func NewErrBox() *ErrBox {
 	return &ErrBox{}

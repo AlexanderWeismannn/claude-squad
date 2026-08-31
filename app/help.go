@@ -3,6 +3,7 @@ package app
 import (
 	"claude-squad/log"
 	"claude-squad/session"
+	"claude-squad/theme"
 	"claude-squad/ui"
 	"claude-squad/ui/overlay"
 	"fmt"
@@ -129,10 +130,10 @@ func (h helpTypeInstanceCheckout) mask() uint32 {
 }
 
 var (
-	titleStyle  = lipgloss.NewStyle().Bold(true).Underline(true).Foreground(lipgloss.Color("#7D56F4"))
-	headerStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#36CFC9"))
-	keyStyle    = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#FFCC00"))
-	descStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("#FFFFFF"))
+	titleStyle  lipgloss.Style
+	headerStyle lipgloss.Style
+	keyStyle    lipgloss.Style
+	descStyle   lipgloss.Style
 )
 
 // showHelpScreen displays the help screen overlay if it hasn't been shown before
@@ -186,4 +187,13 @@ func (m *home) handleHelpState(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	return m, nil
+}
+
+func init() { theme.OnChange(applyHelpTheme) }
+
+func applyHelpTheme() {
+	titleStyle = lipgloss.NewStyle().Bold(true).Underline(true).Foreground(theme.Color(theme.Accent))
+	headerStyle = lipgloss.NewStyle().Bold(true).Foreground(theme.Color(theme.Info))
+	keyStyle = lipgloss.NewStyle().Bold(true).Foreground(theme.Color(theme.Warning))
+	descStyle = lipgloss.NewStyle().Foreground(theme.Color(theme.Text))
 }

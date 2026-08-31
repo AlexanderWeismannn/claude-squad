@@ -2,6 +2,7 @@ package ui
 
 import (
 	"claude-squad/session"
+	"claude-squad/theme"
 	"fmt"
 	"strings"
 
@@ -10,9 +11,9 @@ import (
 )
 
 var (
-	AdditionStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#22c55e"))
-	DeletionStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#ef4444"))
-	HunkStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("#0ea5e9"))
+	AdditionStyle lipgloss.Style
+	DeletionStyle lipgloss.Style
+	HunkStyle     lipgloss.Style
 )
 
 type DiffPane struct {
@@ -134,4 +135,12 @@ func colorizeDiff(diff string) string {
 	}
 
 	return coloredOutput.String()
+}
+
+func init() { theme.OnChange(applyDiffTheme) }
+
+func applyDiffTheme() {
+	AdditionStyle = lipgloss.NewStyle().Foreground(theme.Color(theme.Success))
+	DeletionStyle = lipgloss.NewStyle().Foreground(theme.Color(theme.Danger))
+	HunkStyle = lipgloss.NewStyle().Foreground(theme.Color(theme.Info))
 }
