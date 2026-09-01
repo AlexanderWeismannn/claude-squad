@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"claude-squad/log"
 	"claude-squad/session"
 	"claude-squad/theme"
 	"fmt"
@@ -32,6 +33,17 @@ type PreviewPane struct {
 	previewState previewState
 	isScrolling  bool
 	viewport     viewport.Model
+
+	// previewed is the instance whose content the pane is currently showing. One
+	// pane is reused for every session, and two paths through UpdateContent
+	// deliberately leave what is already there in place: scroll mode, whose
+	// viewport is filled only on entry, and a capture that fails. Neither knew
+	// the selection had moved, so in either state moving up or down the list left
+	// the previous session's output on screen under the new session's name.
+	//
+	// Compared by pointer rather than by title -- identity is what matters here,
+	// and it is exact.
+	previewed *session.Instance
 }
 
 type previewState struct {
@@ -89,6 +101,16 @@ func (p *PreviewPane) setFallbackState(message string) {
 
 // Updates the preview pane content with the tmux pane content
 func (p *PreviewPane) UpdateContent(instance *session.Instance) error {
+	// A change of selection invalidates everything the pane is holding, so deal
+	// with it before anything below can decide to keep what is there. Scroll mode
+	// in particular has to end here rather than at the next ESC: its viewport
+	// holds the previous session's scrollback, captured once on entry, and
+	// String() renders that in preference to any state we set afterwards.
+	if instance != p.previewed {
+		p.previewed = instance
+		p.exitScrolling()
+	}
+
 	switch {
 	case instance == nil:
 		p.setFallbackState("No agents running yet. Spin up a new instance with 'n' to get started!")
@@ -109,43 +131,69 @@ func (p *PreviewPane) UpdateContent(instance *session.Instance) error {
 		return nil
 	}
 
-	var content string
-	var err error
-
-	// If in scroll mode but haven't captured content yet, do it now
-	if p.isScrolling && p.viewport.Height > 0 && len(p.viewport.View()) == 0 {
-		// Capture full pane content including scrollback history using capture-pane -p -S -
-		content, err = instance.PreviewFullHistory()
-		if err != nil {
-			return err
-		}
-
-		// Set content in the viewport
-		footer := previewFooterStyle.
-			Render("ESC to exit scroll mode")
-
-		p.viewport.SetContent(lipgloss.JoinVertical(lipgloss.Left, content, footer))
-	} else if !p.isScrolling {
-		// In normal mode, use the usual preview
-		content, err = instance.Preview()
-		if err != nil {
-			return err
-		}
-
-		// Always update the preview state with content, even if empty
-		// This ensures that newly created instances will display their content immediately
-		if len(content) == 0 && !instance.Started() {
-			p.setFallbackState(newInstanceHint())
-		} else {
-			// Update the preview state with the current content
-			p.previewState = previewState{
-				fallback: false,
-				text:     content,
-			}
-		}
+	// In scroll mode the viewport owns the content: it was captured with full
+	// scrollback when scroll mode was entered, and re-capturing here would drag
+	// the view back to the bottom under the user's hands. The selection check
+	// above guarantees that what it holds belongs to this instance.
+	if p.isScrolling {
+		return nil
 	}
 
+	content, err := instance.Preview()
+	if err != nil {
+		// Don't leave the last good capture on screen. It is this instance's
+		// content, but it describes a moment that has passed, and the usual cause
+		// is the tmux session having gone away entirely (a reboot, a crash,
+		// `tmux kill-server`) -- which the pane should say rather than paper over
+		// with output that looks live. Logged rather than returned: the preview
+		// tick calls this ten times a second, and an error return rewrites the
+		// error box on every one of them.
+		log.ErrorLog.Printf("could not capture preview for %q: %v", instance.Title, err)
+		p.setFallbackState("Could not read this session's output — its tmux session may no longer exist.")
+		return nil
+	}
+
+	// Always update the preview state with content, even if empty
+	// This ensures that newly created instances will display their content immediately
+	if len(content) == 0 && !instance.Started() {
+		p.setFallbackState(newInstanceHint())
+		return nil
+	}
+	p.previewState = previewState{
+		fallback: false,
+		text:     content,
+	}
 	return nil
+}
+
+// enterScrolling captures the instance's full scrollback into the viewport and
+// switches the pane into scroll mode, positioned at the bottom where the live
+// preview left off.
+func (p *PreviewPane) enterScrolling(instance *session.Instance) error {
+	content, err := instance.PreviewFullHistory()
+	if err != nil {
+		return err
+	}
+
+	footer := previewFooterStyle.
+		Render("ESC to exit scroll mode")
+
+	p.viewport.SetContent(lipgloss.JoinVertical(lipgloss.Left, content, footer))
+	p.viewport.GotoBottom()
+	p.isScrolling = true
+	return nil
+}
+
+// exitScrolling drops scroll mode and the scrollback the viewport is holding.
+// Unlike ResetToNormalMode it does not re-capture: callers either have no
+// instance to capture for, or are about to capture for a different one.
+func (p *PreviewPane) exitScrolling() {
+	if !p.isScrolling {
+		return
+	}
+	p.isScrolling = false
+	p.viewport.SetContent("")
+	p.viewport.GotoTop()
 }
 
 // Returns the preview pane content as a string.
@@ -192,22 +240,27 @@ func (p *PreviewPane) String() string {
 		return p.viewport.View()
 	}
 
-	// Normal mode display
-	// Calculate available height accounting for border and margin
-	availableHeight := p.height - 1 //  1 for ellipsis
+	// Normal mode display.
+	//
+	// TrimRight before splitting: capture-pane ends its output with a newline, so
+	// a split of an N-row pane yields N+1 elements, the last of them empty. That
+	// phantom row was enough on its own to trip the truncation below on every
+	// full-height capture. The rows it trims are blank, and the padding branch
+	// puts them back.
+	lines := strings.Split(strings.TrimRight(p.previewState.text, "\n"), "\n")
 
-	lines := strings.Split(p.previewState.text, "\n")
-
-	// Truncate if we have more lines than available height
-	if availableHeight > 0 {
-		if len(lines) > availableHeight {
-			lines = lines[:availableHeight]
-			lines = append(lines, "...")
-		} else {
-			// Pad with empty lines to fill available height
-			padding := availableHeight - len(lines)
-			lines = append(lines, make([]string, padding)...)
-		}
+	// The tmux window is sized to exactly p.height rows (SetSessionPreviewSize is
+	// given this pane's height), so a capture of it fits with nothing to elide.
+	// Spend a row on the ellipsis only when there is genuinely more content than
+	// rows: reserving it unconditionally cost the bottom line of every session
+	// whose output filled the pane, and for an agent that is the line that moves --
+	// the prompt, the spinner, the mode and context readout. It read as a session
+	// frozen a row short of whatever it was actually doing.
+	if len(lines) > p.height {
+		lines = append(lines[:p.height-1], "...")
+	} else {
+		// Pad with empty lines to fill the pane.
+		lines = append(lines, make([]string, p.height-len(lines))...)
 	}
 
 	content := strings.Join(lines, "\n")
@@ -222,24 +275,7 @@ func (p *PreviewPane) ScrollUp(instance *session.Instance) error {
 	}
 
 	if !p.isScrolling {
-		// Entering scroll mode - capture entire pane content including scrollback history
-		content, err := instance.PreviewFullHistory()
-		if err != nil {
-			return err
-		}
-
-		// Set content in the viewport
-		footer := previewFooterStyle.
-			Render("ESC to exit scroll mode")
-
-		contentWithFooter := lipgloss.JoinVertical(lipgloss.Left, content, footer)
-		p.viewport.SetContent(contentWithFooter)
-
-		// Position the viewport at the bottom initially
-		p.viewport.GotoBottom()
-
-		p.isScrolling = true
-		return nil
+		return p.enterScrolling(instance)
 	}
 
 	// Already in scroll mode, just scroll the viewport
@@ -254,24 +290,7 @@ func (p *PreviewPane) ScrollDown(instance *session.Instance) error {
 	}
 
 	if !p.isScrolling {
-		// Entering scroll mode - capture entire pane content including scrollback history
-		content, err := instance.PreviewFullHistory()
-		if err != nil {
-			return err
-		}
-
-		// Set content in the viewport
-		footer := previewFooterStyle.
-			Render("ESC to exit scroll mode")
-
-		contentWithFooter := lipgloss.JoinVertical(lipgloss.Left, content, footer)
-		p.viewport.SetContent(contentWithFooter)
-
-		// Position the viewport at the bottom initially
-		p.viewport.GotoBottom()
-
-		p.isScrolling = true
-		return nil
+		return p.enterScrolling(instance)
 	}
 
 	// Already in copy mode, just scroll the viewport
@@ -285,19 +304,15 @@ func (p *PreviewPane) ResetToNormalMode(instance *session.Instance) error {
 		return nil
 	}
 
-	if p.isScrolling {
-		p.isScrolling = false
-		// Reset viewport
-		p.viewport.SetContent("")
-		p.viewport.GotoTop()
-
-		// Immediately update content instead of waiting for next UpdateContent call
-		content, err := instance.Preview()
-		if err != nil {
-			return err
-		}
-		p.previewState.text = content
+	if !p.isScrolling {
+		return nil
 	}
+	p.exitScrolling()
 
-	return nil
+	// Re-capture now instead of waiting for the next tick, so leaving scroll mode
+	// does not flash the scrollback for a frame. Through UpdateContent rather than
+	// assigning previewState.text directly: that left the fallback flag as scroll
+	// mode found it, so exiting onto a session that had been showing a fallback
+	// rendered the fresh capture centred as though it were the fallback message.
+	return p.UpdateContent(instance)
 }

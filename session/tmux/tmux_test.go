@@ -12,6 +12,7 @@ import (
 
 	"claude-squad/cmd/cmd_test"
 
+	"github.com/creack/pty"
 	"github.com/stretchr/testify/require"
 )
 
@@ -118,4 +119,56 @@ func TestRestoreAttachesWhenSessionExists(t *testing.T) {
 	require.NoError(t, session.Restore())
 	require.Len(t, ptyFactory.cmds, 1)
 	require.Contains(t, ptyFactory.cmds[0].String(), "attach-session")
+}
+
+// realPtyFactory hands back genuine PTY masters. MockPtyFactory's regular files
+// answer ENOTTY to the winsize ioctls, so a size assertion needs the real thing.
+type realPtyFactory struct{ t *testing.T }
+
+func (f realPtyFactory) Start(*exec.Cmd) (*os.File, error) {
+	ptmx, tty, err := pty.Open()
+	if err != nil {
+		return nil, err
+	}
+	f.t.Cleanup(func() {
+		_ = ptmx.Close()
+		_ = tty.Close()
+	})
+	return ptmx, nil
+}
+
+func (f realPtyFactory) Close() {}
+
+// Detach closes the PTY the UI was writing to and calls Restore to open another,
+// and every PTY starts at 0x0 -- which tmux clamps to default-size, 80x24. Nothing
+// re-applied the preview size afterwards, so a session came back from an attach
+// 80 columns wide and stayed there until an unrelated window-size event happened
+// along; its preview showed an 80x23 snapshot wrapped for the wrong width inside a
+// much larger pane. The size the UI asked for has to outlive the PTY it was set on.
+func TestDetachedSizeOutlivesThePtyItWasSetOn(t *testing.T) {
+	cmdExec := cmd_test.MockCmdExec{
+		RunFunc: func(*exec.Cmd) error { return nil }, // has-session succeeds
+	}
+	session := NewTmuxSessionWithDeps("resized", "claude", realPtyFactory{t: t}, cmdExec)
+
+	// Asked for before any PTY exists -- the order on startup, where the UI's first
+	// window-size event can land before Restore. Not a failure, just deferred.
+	require.NoError(t, session.SetDetachedSize(120, 40))
+
+	require.NoError(t, session.Restore())
+	requirePtySize(t, session.ptmx, 120, 40)
+
+	// Now the detach: a second Restore, standing in for the one Detach performs.
+	first := session.ptmx
+	require.NoError(t, session.Restore())
+	require.NotSame(t, first, session.ptmx, "Restore should have opened a new PTY")
+	requirePtySize(t, session.ptmx, 120, 40)
+}
+
+func requirePtySize(t *testing.T, ptmx *os.File, wantCols, wantRows int) {
+	t.Helper()
+	rows, cols, err := pty.Getsize(ptmx)
+	require.NoError(t, err)
+	require.Equal(t, []int{wantCols, wantRows}, []int{cols, rows},
+		"PTY should be at the size the UI last asked for")
 }

@@ -44,6 +44,15 @@ type TmuxSession struct {
 	ptmx *os.File
 	// monitor monitors the tmux pane content and sends signals to the UI when it's status changes
 	monitor *statusMonitor
+	// requestedCols/requestedRows are the shape the UI last asked for while detached.
+	// Every PTY we open starts at 0x0, which tmux clamps to default-size (80x24), and
+	// nothing re-applies the size afterwards -- so a session whose PTY was replaced
+	// (Restore after a detach, on resume, on startup) came back 80 columns by 23 rows
+	// and stayed there until something else happened to emit a window-size event. Its
+	// preview then showed an 80x23 snapshot wrapped for the wrong width inside a much
+	// larger pane, which reads as a session that has stopped making sense rather than
+	// one that is merely mis-sized.
+	requestedCols, requestedRows int
 
 	// Initialized by Attach
 	// Deinitilaized by Detach
@@ -198,6 +207,14 @@ func (t *TmuxSession) Restore() error {
 	}
 	t.ptmx = ptmx
 	t.monitor = newStatusMonitor()
+	// Re-apply the size the UI last asked for. monitorWindowSize deliberately does
+	// not go through SetDetachedSize, so the real-terminal size used while attached
+	// never becomes the remembered one and this puts the pane back to preview shape.
+	if t.requestedCols > 0 && t.requestedRows > 0 {
+		if err := t.updateWindowSize(t.requestedCols, t.requestedRows); err != nil {
+			log.ErrorLog.Printf("could not restore detached size for %s: %v", t.sanitizedName, err)
+		}
+	}
 	return nil
 }
 
@@ -453,11 +470,20 @@ func (t *TmuxSession) Close() error {
 // SetDetachedSize set the width and height of the session while detached. This makes the
 // tmux output conform to the specified shape.
 func (t *TmuxSession) SetDetachedSize(width, height int) error {
+	t.requestedCols, t.requestedRows = width, height
+	// With no PTY there is nothing to resize yet, and that is not a failure: the
+	// request is remembered above and Restore applies it as soon as one exists.
+	if t.ptmx == nil {
+		return nil
+	}
 	return t.updateWindowSize(width, height)
 }
 
 // updateWindowSize updates the window size of the PTY.
 func (t *TmuxSession) updateWindowSize(cols, rows int) error {
+	if t.ptmx == nil {
+		return fmt.Errorf("no PTY for session %s", t.sanitizedName)
+	}
 	return pty.Setsize(t.ptmx, &pty.Winsize{
 		Rows: uint16(rows),
 		Cols: uint16(cols),

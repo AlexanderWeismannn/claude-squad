@@ -912,7 +912,13 @@ func (m *home) handleKeyPress(msg tea.KeyMsg) (mod tea.Model, cmd tea.Cmd) {
 			m.state = stateDefault
 			m.instanceChanged()
 		})
-		return m, nil
+		// Re-measure on the way out. When the help screen has already been seen the
+		// callback above runs inline and blocks until the user detaches, by which
+		// point two things can have moved: the session was resized to the real
+		// terminal while attached, and the terminal itself may have been resized.
+		// Neither produces a window-size event of its own here, so without this the
+		// pane and the session it is previewing stay the wrong shape.
+		return m, tea.WindowSize()
 	default:
 		return m, nil
 	}

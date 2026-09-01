@@ -387,3 +387,149 @@ func max(a, b int) int {
 	}
 	return b
 }
+
+// startedInstance builds a Running instance backed by a mocked tmux session, with
+// no git worktree and no real tmux involved: output answers every capture-pane, so
+// the pane sees exactly the text a test hands it. Start(false) is the restore path,
+// which is why nothing here needs a repository.
+func startedInstance(t *testing.T, title string, output func(cmdStr string) ([]byte, error)) *session.Instance {
+	t.Helper()
+
+	cmdExec := cmd_test.MockCmdExec{
+		RunFunc:    func(*exec.Cmd) error { return nil }, // has-session succeeds
+		OutputFunc: func(cmd *exec.Cmd) ([]byte, error) { return output(cmd.String()) },
+	}
+
+	instance, err := session.NewInstance(session.InstanceOptions{
+		Title:   title,
+		Path:    t.TempDir(),
+		Program: "claude",
+	})
+	require.NoError(t, err)
+	instance.SetTmuxSession(tmux.NewTmuxSessionWithDeps(
+		title, "claude", &MockPtyFactory{t: t, cmdExec: cmdExec}, cmdExec))
+	require.NoError(t, instance.Start(false))
+	require.True(t, instance.Started())
+
+	return instance
+}
+
+// capturing answers every capture-pane with the same text.
+func capturing(text string) func(string) ([]byte, error) {
+	return func(cmdStr string) ([]byte, error) {
+		if !strings.Contains(cmdStr, "capture-pane") {
+			return []byte(""), nil
+		}
+		return []byte(text), nil
+	}
+}
+
+// One pane serves every session, and scroll mode used to survive a change of
+// selection: its viewport is filled once, on entry, and String() renders it in
+// preference to anything UpdateContent sets. Moving up or down the list therefore
+// left the previous session's scrollback on screen under the new session's name.
+func TestSwitchingInstanceLeavesScrollModeAndShowsTheNewSession(t *testing.T) {
+	log.Initialize(false)
+	defer log.Close()
+
+	first := startedInstance(t, "first-session", capturing("output from FIRST"))
+	second := startedInstance(t, "second-session", capturing("output from SECOND"))
+
+	p := NewPreviewPane()
+	p.SetSize(80, 20)
+
+	require.NoError(t, p.UpdateContent(first))
+	require.NoError(t, p.ScrollUp(first))
+	require.True(t, p.isScrolling, "ScrollUp should have entered scroll mode")
+	require.Contains(t, p.String(), "FIRST")
+
+	require.NoError(t, p.UpdateContent(second))
+	require.False(t, p.isScrolling, "a change of selection must leave scroll mode")
+
+	rendered := p.String()
+	require.Contains(t, rendered, "SECOND", "the pane should show the newly selected session")
+	require.NotContains(t, rendered, "FIRST", "the previous session's scrollback must be gone")
+}
+
+// A capture can fail for a reason that outlives the tick -- most often the tmux
+// session is gone (a reboot, a crash, `tmux kill-server`). Returning early left the
+// last good capture rendering, so a dead session showed whichever session had been
+// selected before it, looking live.
+func TestFailedCaptureDoesNotLeaveThePreviousSessionOnScreen(t *testing.T) {
+	log.Initialize(false)
+	defer log.Close()
+
+	live := startedInstance(t, "live-session", capturing("output from LIVE"))
+	dead := startedInstance(t, "dead-session", func(cmdStr string) ([]byte, error) {
+		if strings.Contains(cmdStr, "capture-pane") {
+			return nil, fmt.Errorf("exit status 1")
+		}
+		return []byte(""), nil
+	})
+
+	p := NewPreviewPane()
+	p.SetSize(80, 20)
+
+	require.NoError(t, p.UpdateContent(live))
+	require.Contains(t, p.String(), "LIVE")
+
+	// Reported in the pane rather than returned: the preview tick calls this ten
+	// times a second, and an error return rewrites the error box on every one.
+	require.NoError(t, p.UpdateContent(dead))
+
+	rendered := p.String()
+	require.NotContains(t, rendered, "LIVE", "the previous session's output must not stand in for a failed capture")
+	require.Contains(t, rendered, "may no longer exist", "the pane should say why it has nothing to show")
+}
+
+// The tmux window is sized to exactly the pane's height, so its capture always
+// fits. Two things conspired to truncate it anyway: capture-pane ends with a
+// newline, which splits into a phantom final element, and a row was reserved for
+// the ellipsis whether or not anything was elided. The bottom row lost to that is
+// the one that moves in an agent session -- the prompt, the spinner, the mode and
+// context readout -- so a busy session read as frozen a row short of what it was
+// actually doing.
+func TestFullHeightCaptureKeepsItsBottomRow(t *testing.T) {
+	log.Initialize(false)
+	defer log.Close()
+
+	const height = 20
+	rows := make([]string, height)
+	for i := range rows {
+		rows[i] = fmt.Sprintf("row-%d", i+1)
+	}
+	// What tmux hands back for a pane this tall: one line per row, trailing newline.
+	instance := startedInstance(t, "full-pane", capturing(strings.Join(rows, "\n")+"\n"))
+
+	p := NewPreviewPane()
+	p.SetSize(80, height)
+	require.NoError(t, p.UpdateContent(instance))
+
+	rendered := p.String()
+	require.Contains(t, rendered, "row-20", "the bottom row of the pane must survive")
+	require.NotContains(t, rendered, "...", "a capture that fits the pane has nothing to elide")
+	require.Equal(t, height, len(strings.Split(rendered, "\n")), "the pane should fill its height exactly")
+}
+
+// Content genuinely taller than the pane still gets an ellipsis, and still fills
+// the pane exactly -- the row it takes comes out of the content, not out of the
+// pane's height.
+func TestOverlongCaptureIsElidedWithinThePaneHeight(t *testing.T) {
+	log.Initialize(false)
+	defer log.Close()
+
+	const height = 10
+	rows := make([]string, height*2)
+	for i := range rows {
+		rows[i] = fmt.Sprintf("row-%d", i+1)
+	}
+	instance := startedInstance(t, "tall-pane", capturing(strings.Join(rows, "\n")+"\n"))
+
+	p := NewPreviewPane()
+	p.SetSize(80, height)
+	require.NoError(t, p.UpdateContent(instance))
+
+	lines := strings.Split(p.String(), "\n")
+	require.Len(t, lines, height)
+	require.Contains(t, lines[height-1], "...", "the last row should say there is more")
+}
