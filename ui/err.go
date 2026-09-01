@@ -1,7 +1,7 @@
 package ui
 
 import (
-	"claude-squad/theme"
+	"adroit/theme"
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"

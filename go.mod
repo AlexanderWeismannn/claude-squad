@@ -1,4 +1,4 @@
-module claude-squad
+module adroit
 
 go 1.23.0
 

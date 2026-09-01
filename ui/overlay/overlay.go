@@ -1,8 +1,8 @@
 package overlay
 
 import (
+	"adroit/theme"
 	"bytes"
-	"claude-squad/theme"
 	"regexp"
 	"strings"
 

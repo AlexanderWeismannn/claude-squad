@@ -1,7 +1,7 @@
 package session
 
 import (
-	"claude-squad/config"
+	"adroit/config"
 	"encoding/json"
 	"fmt"
 	"time"

@@ -1,9 +1,9 @@
 package ui
 
 import (
-	"claude-squad/keys"
-	"claude-squad/session"
-	"claude-squad/session/ci"
+	"adroit/keys"
+	"adroit/session"
+	"adroit/session/ci"
 	"strings"
 	"testing"
 

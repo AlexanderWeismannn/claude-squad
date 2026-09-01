@@ -1,16 +1,16 @@
 package main
 
 import (
-	"claude-squad/theme"
+	"adroit/theme"
 
-	"claude-squad/app"
-	cmd2 "claude-squad/cmd"
-	"claude-squad/config"
-	"claude-squad/daemon"
-	"claude-squad/log"
-	"claude-squad/session"
-	"claude-squad/session/git"
-	"claude-squad/session/tmux"
+	"adroit/app"
+	cmd2 "adroit/cmd"
+	"adroit/config"
+	"adroit/daemon"
+	"adroit/log"
+	"adroit/session"
+	"adroit/session/git"
+	"adroit/session/tmux"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -27,8 +27,8 @@ var (
 	daemonFlag  bool
 	binName     string
 	rootCmd     = &cobra.Command{
-		Use:   "claude-squad",
-		Short: "Claude Squad - Manage multiple AI agents like Claude Code, Aider, Codex, and Amp.",
+		Use:   "adroit",
+		Short: "Adroit - Manage multiple AI agents like Claude Code, Aider, Codex, and Amp.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := context.Background()
 			log.Initialize(daemonFlag)
@@ -152,7 +152,7 @@ var (
 		Short: "Print the version number",
 		Run: func(cmd *cobra.Command, args []string) {
 			fmt.Printf("%s version %s\n", binName, version)
-			fmt.Printf("https://github.com/smtg-ai/claude-squad/releases/tag/v%s\n", version)
+			fmt.Printf("forked from claude-squad v%s — https://github.com/smtg-ai/claude-squad\n", version)
 		},
 	}
 )

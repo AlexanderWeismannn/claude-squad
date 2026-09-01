@@ -14,8 +14,8 @@ func configPathIn(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	require.NoError(t, os.MkdirAll(filepath.Join(home, ".claude-squad"), 0755))
-	return filepath.Join(home, ".claude-squad", ConfigFileName)
+	require.NoError(t, os.MkdirAll(filepath.Join(home, ".adroit"), 0755))
+	return filepath.Join(home, ".adroit", ConfigFileName)
 }
 
 // The whole reason this does not go through saveConfig: marshalling Config drops

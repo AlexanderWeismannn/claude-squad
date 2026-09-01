@@ -32,7 +32,7 @@ func TestSetupFromExistingBranch_RemovesOrphanedDirectory(t *testing.T) {
 	mustRunGit(t, repoPath, "commit", "-m", "initial")
 	mustRunGit(t, repoPath, "branch", "feature/test")
 
-	worktreePath := filepath.Join(tempHome, ".claude-squad", "worktrees", "feature-test")
+	worktreePath := filepath.Join(tempHome, ".adroit", "worktrees", "feature-test")
 	if err := os.MkdirAll(worktreePath, 0755); err != nil {
 		t.Fatalf("mkdir orphaned worktree: %v", err)
 	}
@@ -95,7 +95,7 @@ func TestSetupFromExistingBranch_RecordsBaseCommit(t *testing.T) {
 
 	g := &GitWorktree{
 		repoPath:         repoPath,
-		worktreePath:     filepath.Join(tempHome, ".claude-squad", "worktrees", "feature-test"),
+		worktreePath:     filepath.Join(tempHome, ".adroit", "worktrees", "feature-test"),
 		branchName:       "feature/test",
 		isExistingBranch: true,
 	}

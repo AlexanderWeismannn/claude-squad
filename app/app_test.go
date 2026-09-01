@@ -1,12 +1,12 @@
 package app
 
 import (
-	"claude-squad/config"
-	"claude-squad/log"
-	"claude-squad/session"
-	"claude-squad/theme"
-	"claude-squad/ui"
-	"claude-squad/ui/overlay"
+	"adroit/config"
+	"adroit/log"
+	"adroit/session"
+	"adroit/theme"
+	"adroit/ui"
+	"adroit/ui/overlay"
 	"context"
 	"fmt"
 	"os"

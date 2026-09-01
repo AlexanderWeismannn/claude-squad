@@ -1,10 +1,10 @@
 package ui
 
 import (
-	"claude-squad/session"
-	"claude-squad/session/ci"
-	"claude-squad/session/git"
-	"claude-squad/theme"
+	"adroit/session"
+	"adroit/session/ci"
+	"adroit/session/git"
+	"adroit/theme"
 	"path/filepath"
 	"regexp"
 	"strings"

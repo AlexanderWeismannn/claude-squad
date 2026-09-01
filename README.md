@@ -1,124 +1,127 @@
-# Claude Squad [![CI](https://github.com/smtg-ai/claude-squad/actions/workflows/build.yml/badge.svg)](https://github.com/smtg-ai/claude-squad/actions/workflows/build.yml) [![GitHub Release](https://img.shields.io/github/v/release/smtg-ai/claude-squad)](https://github.com/smtg-ai/claude-squad/releases/latest)
+# Adroit
 
-[Claude Squad](https://smtg-ai.github.io/claude-squad/) is a terminal app that manages multiple [Claude Code](https://github.com/anthropics/claude-code), [Codex](https://github.com/openai/codex), [Gemini](https://github.com/google-gemini/gemini-cli) (and other local agents including [Aider](https://github.com/Aider-AI/aider)) in separate workspaces, allowing you to work on multiple tasks simultaneously.
+Adroit is a terminal app that manages multiple coding agents — [Claude Code](https://github.com/anthropics/claude-code), [Codex](https://github.com/openai/codex), [Gemini](https://github.com/google-gemini/gemini-cli), [Aider](https://github.com/Aider-AI/aider) — each in its own isolated git workspace, so you can run several tasks at once and review them side by side.
 
+It is a fork of [claude-squad](https://github.com/smtg-ai/claude-squad), which contributed the tmux-and-git-worktree foundation. The session model, the instance list, theming and most of the interface have since been reworked; see [Differences from claude-squad](#differences-from-claude-squad).
 
-![Claude Squad Screenshot](assets/screenshot.png)
+![Screenshot](assets/screenshot.png)
 
 ### Highlights
-- Complete tasks in the background (including yolo / auto-accept mode!)
-- Manage instances and tasks in one terminal window
-- Review changes before applying them, checkout changes before pushing them
-- Each task gets its own isolated git workspace, so no conflicts
 
-<br />
-
-https://github.com/user-attachments/assets/aef18253-e58f-4525-9032-f5a3d66c975a
-
-<br />
-
-### Installation
-
-Both Homebrew and manual installation will install Claude Squad as `cs` on your system.
-
-#### Homebrew
-
-```bash
-brew install claude-squad
-ln -s "$(brew --prefix)/bin/claude-squad" "$(brew --prefix)/bin/cs"
-```
-
-#### Manual
-
-Claude Squad can also be installed by running the following command:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/smtg-ai/claude-squad/main/install.sh | bash
-```
-
-This puts the `cs` binary in `~/.local/bin`.
-
-To use a custom name for the binary:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/smtg-ai/claude-squad/main/install.sh | bash -s -- --name <your-binary-name>
-```
+- Complete tasks in the background, including auto-accept mode
+- Manage every session from one terminal window
+- Review the diff before applying, check changes out before pushing
+- Each session gets its own git worktree and branch, so nothing collides
+- Each row carries its branch, CI verdict and pull-request state at a glance
 
 ### Prerequisites
 
 - [tmux](https://github.com/tmux/tmux/wiki/Installing)
-- [gh](https://cli.github.com/)
+- [gh](https://cli.github.com/) — for CI status and pull-request actions
+- [Go](https://go.dev/dl/) 1.23 or newer, to build
+
+### Installation
+
+Adroit is built from source. There are no published releases, and the upstream
+Homebrew formula and installer will get you claude-squad rather than this fork.
+
+```bash
+git clone <this repo> adroit && cd adroit
+go build -o ~/.local/bin/adroit .
+```
+
+To keep `cs` working as well — handy if you came from claude-squad and have
+scripts or muscle memory built on it:
+
+```bash
+ln -sf ~/.local/bin/adroit ~/.local/bin/cs
+```
+
+The binary takes its name from however it was invoked, so help text and usage
+come out right under either name.
 
 ### Usage
 
 ```
 Usage:
-  cs [flags]
-  cs [command]
+  adroit [flags]
+  adroit [command]
 
 Available Commands:
   completion  Generate the autocompletion script for the specified shell
   debug       Print debug information like config paths
   help        Help about any command
   reset       Reset all stored instances
-  version     Print the version number of claude-squad
+  theme       Show, list, and change the colour theme
+  version     Print the version number
 
 Flags:
-  -y, --autoyes          [experimental] If enabled, all instances will automatically accept prompts for claude code & aider
-  -h, --help             help for claude-squad
+  -y, --autoyes          [experimental] If enabled, all instances will automatically accept prompts
+  -h, --help             help for adroit
   -p, --program string   Program to run in new instances (e.g. 'aider --model ollama_chat/gemma3:1b')
 ```
 
-Run the application with:
+Run it from inside a git repository:
 
 ```bash
-cs
+adroit
 ```
-NOTE: The default program is `claude` and we recommend using the latest version.
 
-<br />
+The default program is `claude`, and it is worth keeping that on its latest version.
 
-<b>Using Claude Squad with other AI assistants:</b>
-- For [Codex](https://github.com/openai/codex): Set your API key with `export OPENAI_API_KEY=<your_key>`
-- Launch with specific assistants:
-   - Codex: `cs -p "codex"`
-   - Aider: `cs -p "aider ..."`
-   - Gemini: `cs -p "gemini"`
-- Make this the default, by modifying the config file (locate with `cs debug`)
+**Using other agents:**
 
-<br />
+- For [Codex](https://github.com/openai/codex), set your key: `export OPENAI_API_KEY=<your_key>`
+- Launch a one-off: `adroit -p "codex"`, `adroit -p "aider ..."`, `adroit -p "gemini"`
+- Make it the default by editing the config file (find it with `adroit debug`)
 
-#### Menu
-The menu at the bottom of the screen shows available commands: 
+### Keys
 
-##### Instance/Session Management
-- `n` - Create a new session
-- `N` - Create a new session with a prompt
-- `D` - Kill (delete) the selected session
-- `↑/j`, `↓/k` - Navigate between sessions
+The menu at the bottom of the screen shows what is available in the current context.
+
+##### Sessions
+
+- `n` — new session
+- `N` — new session, prompting for its first message
+- `tab` at the name prompt — start on an existing branch, or on none at all
+- `D` — kill the selected session
+- `↑`/`k`, `↓`/`j` — move between sessions
+- `K`, `J` — reorder the selected session in the list
 
 ##### Actions
-- `↵/o` - Attach to the selected session to reprompt
-- `ctrl-q` - Detach from session
-- `s` - Commit and push branch to github
-- `c` - Checkout. Commits changes and pauses the session
-- `r` - Resume a paused session
-- `?` - Show help menu
+
+- `↵`/`o` — attach to the session
+- `ctrl-q` — detach
+- `p` — commit and push the branch
+- `c` — checkout: commit, then pause the session and remove its worktree
+- `r` — resume a paused session
+- `g` — open the session's pull request in a browser
+- `t` — change the colour theme
+- `?` — help
 
 ##### Navigation
-- `tab` - Switch between preview tab and diff tab
-- `q` - Quit the application
-- `shift-↓/↑` - scroll in diff view
+
+- `tab` — cycle the Preview, Diff and Terminal tabs
+- `shift-↑`/`shift-↓` — scroll the active tab; `esc` leaves scroll mode
+- `q` — quit
 
 ### Configuration
 
-Claude Squad stores its configuration in `~/.claude-squad/config.json`. You can find the exact path by running `cs debug`.
+Adroit stores its configuration in `~/.adroit/config.json`, and its worktrees in
+`~/.adroit/worktrees`. Find the exact paths with `adroit debug`.
+
+#### Themes
+
+`adroit theme` lists the built-in themes and `adroit theme use <name>` installs one.
+`t` inside the app opens a picker that previews each theme as you move through
+it — the interface behind the overlay *is* the preview. Individual roles can be
+overridden with a `colors` object in the config file.
 
 #### Profiles
 
-Profiles let you define multiple named program configurations and switch between them when creating a new session. When more than one profile is defined, the session creation overlay shows a profile picker that you can navigate with `←`/`→`.
-
-To configure profiles, add a `profiles` array to your config file and set `default_program` to the name of the profile to select by default:
+Profiles let you define named program configurations and pick between them when
+creating a session. With more than one defined, the creation overlay shows a
+picker you navigate with `←`/`→`.
 
 ```json
 {
@@ -131,32 +134,44 @@ To configure profiles, add a `profiles` array to your config file and set `defau
 }
 ```
 
-Each profile has two fields:
+| Field     | Description                                             |
+|-----------|---------------------------------------------------------|
+| `name`    | Display name shown in the profile picker                |
+| `program` | Shell command used to launch the agent for that profile |
 
-| Field     | Description                                              |
-|-----------|----------------------------------------------------------|
-| `name`    | Display name shown in the profile picker                 |
-| `program` | Shell command used to launch the agent for that profile  |
+With no profiles defined, `default_program` is used directly as the launch
+command (the default is `claude`).
 
-If no profiles are defined, Claude Squad uses `default_program` directly as the launch command (the default is `claude`).
+### Differences from claude-squad
+
+The worktree and tmux foundation is claude-squad's. On top of it:
+
+- **Colour themes**, a semantic palette behind them, a CLI command and an
+  in-app picker that previews as you move
+- **A readable instance list on a dark terminal**, with named glyphs
+- **GitHub CI verdict, pull-request state and mergeability** on each row, and
+  `g` to open the pull request
+- **Each row labelled with the branch its worktree actually has checked out**,
+  rather than the one it was created with
+- **Sessions that start on an existing branch**, named after that branch
+- **Sessions that run in the repository itself**, with no worktree
+- **A Terminal tab** alongside Preview and Diff
+- **A preview pane that shows the session it says it is showing** — see
+  `5fb9800` for the four separate ways it did not
 
 ### FAQs
 
 #### Failed to start new session
 
-If you get an error like `failed to start new session: timed out waiting for tmux session`, update the
-underlying program (ex. `claude`) to the latest version.
+If you get `failed to start new session: timed out waiting for tmux session`,
+update the underlying program (e.g. `claude`) to its latest version.
 
-### How It Works
+### How it works
 
-1. **tmux** to create isolated terminal sessions for each agent
-2. **git worktrees** to isolate codebases so each session works on its own branch
-3. A simple TUI interface for easy navigation and management
+1. **tmux** gives each agent an isolated terminal session
+2. **git worktrees** give each session its own branch and checkout
+3. A TUI over both, so the set of them is navigable
 
 ### License
 
-[AGPL-3.0](LICENSE.md)
-
-### Star History
-
-[![Star History Chart](https://api.star-history.com/svg?repos=smtg-ai/claude-squad&type=Date)](https://www.star-history.com/#smtg-ai/claude-squad&Date)
+[AGPL-3.0](LICENSE.md), inherited from claude-squad.

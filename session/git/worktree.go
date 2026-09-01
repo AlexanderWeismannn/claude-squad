@@ -1,8 +1,8 @@
 package git
 
 import (
-	"claude-squad/config"
-	"claude-squad/log"
+	"adroit/config"
+	"adroit/log"
 	"fmt"
 	"path/filepath"
 	"time"

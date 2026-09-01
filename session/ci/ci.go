@@ -8,8 +8,8 @@
 package ci
 
 import (
-	"claude-squad/log"
-	"claude-squad/session/git"
+	"adroit/log"
+	"adroit/session/git"
 	"context"
 	"encoding/json"
 	"errors"

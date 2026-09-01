@@ -1,10 +1,10 @@
 package ui
 
 import (
-	"claude-squad/log"
-	"claude-squad/session"
-	"claude-squad/session/tmux"
-	"claude-squad/theme"
+	"adroit/log"
+	"adroit/session"
+	"adroit/session/tmux"
+	"adroit/theme"
 	"fmt"
 	"os"
 	"strings"

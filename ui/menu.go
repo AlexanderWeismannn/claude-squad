@@ -1,11 +1,11 @@
 package ui
 
 import (
-	"claude-squad/keys"
-	"claude-squad/theme"
+	"adroit/keys"
+	"adroit/theme"
 	"strings"
 
-	"claude-squad/session"
+	"adroit/session"
 
 	"github.com/charmbracelet/lipgloss"
 )

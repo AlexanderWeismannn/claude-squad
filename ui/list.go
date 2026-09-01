@@ -1,10 +1,10 @@
 package ui
 
 import (
-	"claude-squad/log"
-	"claude-squad/session"
-	"claude-squad/session/ci"
-	"claude-squad/theme"
+	"adroit/log"
+	"adroit/session"
+	"adroit/session/ci"
+	"adroit/theme"
 	"errors"
 	"fmt"
 	"path/filepath"

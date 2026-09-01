@@ -1,7 +1,7 @@
 package overlay
 
 import (
-	"claude-squad/config"
+	"adroit/config"
 	"strings"
 	"testing"
 

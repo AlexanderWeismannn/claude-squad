@@ -1,8 +1,8 @@
 package ui
 
 import (
-	"claude-squad/session"
-	"claude-squad/theme"
+	"adroit/session"
+	"adroit/theme"
 	"fmt"
 	"strings"
 

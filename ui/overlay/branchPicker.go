@@ -1,7 +1,7 @@
 package overlay
 
 import (
-	"claude-squad/theme"
+	"adroit/theme"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"

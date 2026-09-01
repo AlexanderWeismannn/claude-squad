@@ -1,9 +1,9 @@
 package main
 
 import (
-	"claude-squad/config"
-	"claude-squad/log"
-	"claude-squad/theme"
+	"adroit/config"
+	"adroit/log"
+	"adroit/theme"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -239,9 +239,25 @@ func listThemes(out io.Writer) error {
 		fmt.Fprintf(out, "%s%s %s\n", marker, label, theme.Swatch(palette))
 	}
 
-	fmt.Fprintf(out, "\n  cs theme use <name>            switch theme\n")
-	fmt.Fprintf(out, "  cs theme set <role> <colour>  override one colour\n")
-	fmt.Fprintf(out, "  cs theme show                 what is in use now\n")
+	// The hints follow the name the binary was invoked under, so an adroit
+	// symlinked to cs prints the form the user actually types. Widths are computed
+	// rather than written in, since the name is no longer a fixed two characters.
+	hints := [][2]string{
+		{"theme use <name>", "switch theme"},
+		{"theme set <role> <colour>", "override one colour"},
+		{"theme show", "what is in use now"},
+	}
+	width := 0
+	for i, h := range hints {
+		hints[i][0] = invokedName() + " " + h[0]
+		if n := len(hints[i][0]); n > width {
+			width = n
+		}
+	}
+	fmt.Fprintln(out)
+	for _, h := range hints {
+		fmt.Fprintf(out, "  %-*s  %s\n", width, h[0], h[1])
+	}
 	fmt.Fprintf(out, "\n  roles: %s\n", strings.Join(roleNames(), ", "))
 	return nil
 }
@@ -318,4 +334,14 @@ func init() {
 		cmd.SilenceUsage = true
 		cmd.SilenceErrors = true
 	}
+}
+
+// invokedName is the name this binary was invoked under, for use in help text.
+// binName is set from os.Args[0] in main, so it is empty when this is reached
+// any other way (a test, say) -- fall back to the project's own name.
+func invokedName() string {
+	if binName == "" {
+		return "adroit"
+	}
+	return binName
 }
