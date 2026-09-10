@@ -86,9 +86,8 @@ const (
 // markers, a glyph the terminal draws two cells wide while runewidth measures
 // one desynchronises the width accounting this line depends on.
 const (
-	upstreamBehindIcon   = "↓"
-	upstreamAheadIcon    = "↑"
-	upstreamDivergedIcon = "⇅"
+	upstreamBehindIcon = "↓"
+	upstreamAheadIcon  = "↑"
 )
 
 var readyStyle, addedLinesStyle, removedLinesStyle lipgloss.Style
@@ -364,6 +363,22 @@ const repoIcon = "⌂"
 // costs the row its identity to save its decoration.
 const minBranchWidth = 6
 
+// branchSquashed reports whether a column would cut a branch name below what is
+// worth keeping.
+//
+// Against the name's own width as well as the threshold, because a name shorter
+// than the threshold is not squashed by any column: comparing the survivors to
+// a flat minBranchWidth made every branch of five characters or fewer look
+// permanently squeezed, and a session on branch "noerr" silently lost its build
+// verdict and its remote counts on a pane with sixty columns to spare.
+func branchSquashed(branch string, column int) bool {
+	need := runewidth.StringWidth(branch)
+	if need > minBranchWidth {
+		need = minBranchWidth
+	}
+	return visibleBranchWidth(branch, column) < need
+}
+
 // visibleBranchWidth reports how many characters of a branch name survive in a
 // column of the given width, mirroring the truncation Render applies below.
 func visibleBranchWidth(branch string, column int) int {
@@ -378,23 +393,27 @@ func visibleBranchWidth(branch string, column int) int {
 	}
 }
 
-// prMarker reports the one pull-request fact worth a character next to the CI
+// prMarker reports the one pull-request fact worth a mark next to the CI
 // verdict, or "" for the ordinary case where there is nothing to say.
 //
 // The three are mutually exclusive and ordered by what has to happen next. A
 // conflict outranks any review verdict because it blocks the merge outright and
 // is the author's to fix either way; an approval is only worth showing once
 // nobody is asking for changes.
-func prMarker(status ci.Status) (icon string, style lipgloss.Style) {
+//
+// The label is what the mark means, spelled out. A row carrying three of these
+// at once -- "! ✎ ❞" -- is a puzzle rather than a summary, and the glyphs are
+// documented on a help screen nobody has open at the time.
+func prMarker(status ci.Status) (icon, label string, style lipgloss.Style) {
 	switch {
 	case status.Mergeable == ci.MergeConflicting:
-		return ciConflictIcon, removedLinesStyle
+		return ciConflictIcon, "conflict", removedLinesStyle
 	case status.Review == ci.ReviewChangesRequested:
-		return ciChangesIcon, removedLinesStyle
+		return ciChangesIcon, "changes", removedLinesStyle
 	case status.Review == ci.ReviewApproved:
-		return ciApprovedIcon, addedLinesStyle
+		return ciApprovedIcon, "approved", addedLinesStyle
 	default:
-		return "", lipgloss.Style{}
+		return "", "", lipgloss.Style{}
 	}
 }
 
@@ -403,20 +422,26 @@ func prMarker(status ci.Status) (icon string, style lipgloss.Style) {
 // also what a disabled feature and a not-yet-completed first lookup produce, so
 // the badge appears only once it can say something true.
 //
+// With labelled set, every mark is followed by the word for what it means. The
+// row is read by people who are not holding a glyph table in their heads, and
+// the second line is usually mostly empty -- a session's branch is normally an
+// echo of its title and dropped -- so the space is there to spend. The caller
+// falls back to the bare glyphs when it is not.
+//
 // The two halves must stay in step: plain is what the caller subtracts from the
 // branch name's width budget, so any span added to styled has to be added to
 // plain too, or the row overflows its pane.
-func ciBadge(status ci.Status, bg lipgloss.TerminalColor) (plain, styled string) {
-	var icon string
+func ciBadge(status ci.Status, bg lipgloss.TerminalColor, labelled bool) (plain, styled string) {
+	var icon, label string
 	var style lipgloss.Style
 
 	switch status.State {
 	case ci.StateSuccess:
-		icon, style = ciSuccessIcon, addedLinesStyle
+		icon, label, style = ciSuccessIcon, "passed", addedLinesStyle
 	case ci.StateFailure:
-		icon, style = ciFailureIcon, removedLinesStyle
+		icon, label, style = ciFailureIcon, "failed", removedLinesStyle
 	case ci.StatePending:
-		icon, style = ciPendingIcon, ciPendingStyle
+		icon, label, style = ciPendingIcon, "running", ciPendingStyle
 	// The three terminal states name themselves instead of showing the PR number.
 	// Nothing is going to change about them, so there is nothing to go and look at;
 	// what matters is the state, and cs documents none of its glyphs anywhere.
@@ -439,24 +464,35 @@ func ciBadge(status ci.Status, bg lipgloss.TerminalColor) (plain, styled string)
 	if status.PRNumber > 0 {
 		plain = fmt.Sprintf("%s #%d", icon, status.PRNumber)
 	}
+	if labelled {
+		plain += " " + label
+	}
 	styled = style.Background(bg).Render(plain)
 
 	// The marker is a separate span because it carries its own colour: a green
 	// approval next to a red cross is the whole point, and one style over both
 	// would have to pick a side.
-	if markerIcon, markerStyle := prMarker(status); markerIcon != "" {
-		plain += " " + markerIcon
+	if markerIcon, markerLabel, markerStyle := prMarker(status); markerIcon != "" {
+		mark := markerIcon
+		if labelled {
+			mark += " " + markerLabel
+		}
+		plain += " " + mark
 		styled += lipgloss.Style{}.Background(bg).Render(" ") +
-			markerStyle.Background(bg).Render(markerIcon)
+			markerStyle.Background(bg).Render(mark)
 	}
 
 	// A second span rather than another case in prMarker, because feedback is
 	// not exclusive with the rest: a pull request is routinely approved AND
 	// still carrying remarks, and collapsing the two would hide one of them.
 	if feedbackIcon, feedbackStyle := feedbackMarker(status); feedbackIcon != "" {
-		plain += " " + feedbackIcon
+		mark := feedbackIcon
+		if labelled {
+			mark += " comments"
+		}
+		plain += " " + mark
 		styled += lipgloss.Style{}.Background(bg).Render(" ") +
-			feedbackStyle.Background(bg).Render(feedbackIcon)
+			feedbackStyle.Background(bg).Render(mark)
 	}
 	return plain, styled
 }
@@ -487,21 +523,31 @@ func feedbackMarker(status ci.Status) (icon string, style lipgloss.Style) {
 // the code on screen is not the code on the branch. Ahead alone is dim: it is
 // the normal condition of a session mid-task, and colouring it would nag about
 // every unpushed commit.
-func syncBadge(status upstream.Status, bg lipgloss.TerminalColor) (plain, styled string) {
+func syncBadge(status upstream.Status, bg lipgloss.TerminalColor, labelled bool) (plain, styled string) {
+	label := func(text, word string) string {
+		if labelled {
+			return text + " " + word
+		}
+		return text
+	}
+
 	var style lipgloss.Style
 	switch {
 	case !status.Tracked():
 		return "", ""
 	case status.Diverged():
-		// Both counts, because which way to reconcile depends on them: it is the
-		// only state where updating means discarding something.
-		plain = fmt.Sprintf("%s%d/%d", upstreamDivergedIcon, status.Behind, status.Ahead)
+		// Both counts, each behind its own arrow: which way to reconcile depends
+		// on them, and it is the only state where updating means discarding
+		// something. Written out rather than packed into one glyph and a slash --
+		// "⇅2/17" does not say which number is which.
+		plain = label(fmt.Sprintf("%s%d %s%d",
+			upstreamAheadIcon, status.Ahead, upstreamBehindIcon, status.Behind), "diverged")
 		style = removedLinesStyle
 	case status.Behind > 0:
-		plain = fmt.Sprintf("%s%d", upstreamBehindIcon, status.Behind)
+		plain = label(fmt.Sprintf("%s%d", upstreamBehindIcon, status.Behind), "behind")
 		style = ciPendingStyle
 	case status.Ahead > 0:
-		plain = fmt.Sprintf("%s%d", upstreamAheadIcon, status.Ahead)
+		plain = label(fmt.Sprintf("%s%d", upstreamAheadIcon, status.Ahead), "unpushed")
 		style = pausedStyle
 	default:
 		return "", ""
@@ -865,21 +911,38 @@ func (r *InstanceRenderer) Render(i *session.Instance, idx int, selected bool, h
 			branch += fmt.Sprintf(" (%s)", repoName)
 		}
 	}
-	// Reserve the CI badge out of the width budget before the branch is truncated,
+	// Reserve the badges out of the width budget before the branch is truncated,
 	// so an overlong branch gives way to the verdict rather than pushing it off the
 	// end of the line.
-	ciPlain, ciStyled := ciBadge(i.GetCIStatus(), descS.GetBackground())
-	ciWidth := runewidth.StringWidth(ciPlain)
-	if ciWidth > 0 {
-		ciWidth += 2 // the spaces either side of the badge in branchLine
+	//
+	// Built twice: once with every mark spelled out, and once as bare glyphs. The
+	// words are what make the line readable without a legend, and the line is
+	// usually mostly empty -- a branch that echoes its title is dropped, and most
+	// do -- so on any ordinary row they fit. Where they do not, the glyphs are
+	// what the space is for: a name cut short to make room for the word "failed"
+	// would be paying for the explanation with the thing being explained.
+	badges := func(labelled bool) (ciStyled string, ciWidth int, syncStyled string, syncWidth int) {
+		ciPlain, ciStyled := ciBadge(i.GetCIStatus(), descS.GetBackground(), labelled)
+		ciWidth = runewidth.StringWidth(ciPlain)
+		if ciWidth > 0 {
+			ciWidth += 2 // the spaces either side of the badge in branchLine
+		}
+		// The upstream badge is reserved the same way, and separately, because it
+		// outranks the verdict when neither fits: a stale checkout makes every
+		// other thing the row says about the branch a statement about the wrong
+		// commit.
+		syncPlain, syncStyled := syncBadge(i.GetUpstreamStatus(), descS.GetBackground(), labelled)
+		syncWidth = runewidth.StringWidth(syncPlain)
+		if syncWidth > 0 {
+			syncWidth++ // the space before the badge in branchLine
+		}
+		return ciStyled, ciWidth, syncStyled, syncWidth
 	}
-	// The upstream badge is reserved the same way, and separately, because it
-	// outranks the verdict when neither fits: a stale checkout makes every other
-	// thing the row says about the branch a statement about the wrong commit.
-	syncPlain, syncStyled := syncBadge(i.GetUpstreamStatus(), descS.GetBackground())
-	syncWidth := runewidth.StringWidth(syncPlain)
-	if syncWidth > 0 {
-		syncWidth++ // the space before the badge in branchLine
+
+	ciStyled, ciWidth, syncStyled, syncWidth := badges(true)
+	// The words are affordable only when nothing has to be cut to fit them.
+	if runewidth.StringWidth(branch)+ciWidth+syncWidth > remainingWidth {
+		ciStyled, ciWidth, syncStyled, syncWidth = badges(false)
 	}
 	// Up to a point: the branch name is the row's identity and the badge is an
 	// extra, so on a pane too narrow for both it is the badge that gives way.
@@ -888,10 +951,10 @@ func (r *InstanceRenderer) Render(i *session.Instance, idx int, selected bool, h
 	// keeps the whole line -- which is the point of dropping the echo above.
 	// The guard protects a branch NAME. A repo label standing in for one is not
 	// that, and a short label would otherwise drop the badge for nothing.
-	if !branchIsEcho && branch != "" && visibleBranchWidth(branch, remainingWidth-ciWidth-syncWidth) < minBranchWidth {
+	if !branchIsEcho && branch != "" && branchSquashed(branch, remainingWidth-ciWidth-syncWidth) {
 		ciStyled, ciWidth = "", 0
 		// Still no room with the verdict gone, so the branch takes the line back.
-		if visibleBranchWidth(branch, remainingWidth-syncWidth) < minBranchWidth {
+		if branchSquashed(branch, remainingWidth-syncWidth) {
 			syncStyled, syncWidth = "", 0
 		}
 	}
@@ -1298,8 +1361,10 @@ func BadgeLegend() []string {
 		}, sep),
 		strings.Join([]string{
 			pair(ciPendingStyle, upstreamBehindIcon, "behind the remote"),
-			pair(removedLinesStyle, upstreamDivergedIcon, "diverged from it"),
 			pair(pausedStyle, upstreamAheadIcon, "commits not pushed"),
+			// Diverged is not a glyph of its own any more: it is both counts, each
+			// behind its own arrow, which is the only form that says which is which.
+			pair(removedLinesStyle, upstreamAheadIcon+"n "+upstreamBehindIcon+"n", "diverged from it"),
 		}, sep),
 		strings.Join([]string{
 			pair(addedLinesStyle, ciApprovedIcon, "approved"),

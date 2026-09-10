@@ -125,17 +125,17 @@ func TestRenderCIBadge(t *testing.T) {
 		{
 			name:   "failure shows the glyph and PR number",
 			status: ci.Status{State: ci.StateFailure, PRNumber: 4420, Failed: 1},
-			want:   ciFailureIcon + " #4420",
+			want:   ciFailureIcon + " #4420 failed",
 		},
 		{
 			name:   "success shows the glyph and PR number",
 			status: ci.Status{State: ci.StateSuccess, PRNumber: 12, Passed: 7},
-			want:   ciSuccessIcon + " #12",
+			want:   ciSuccessIcon + " #12 passed",
 		},
 		{
 			name:   "still running shows the pending glyph",
 			status: ci.Status{State: ci.StatePending, PRNumber: 99, Pending: 3},
-			want:   ciPendingIcon + " #99",
+			want:   ciPendingIcon + " #99 running",
 		},
 		{
 			name:   "a branch with no pull request says so",
@@ -157,23 +157,23 @@ func TestRenderCIBadge(t *testing.T) {
 		{
 			name:   "a conflicting branch is marked even while green",
 			status: ci.Status{State: ci.StateSuccess, PRNumber: 4406, Passed: 7, Mergeable: ci.MergeConflicting},
-			want:   ciSuccessIcon + " #4406 " + ciConflictIcon,
+			want:   ciSuccessIcon + " #4406 passed " + ciConflictIcon + " conflict",
 		},
 		{
 			name:   "changes requested is marked",
 			status: ci.Status{State: ci.StateSuccess, PRNumber: 4420, Review: ci.ReviewChangesRequested},
-			want:   ciSuccessIcon + " #4420 " + ciChangesIcon,
+			want:   ciSuccessIcon + " #4420 passed " + ciChangesIcon + " changes",
 		},
 		{
 			name:   "an approved pull request is marked",
 			status: ci.Status{State: ci.StateSuccess, PRNumber: 4419, Review: ci.ReviewApproved},
-			want:   ciSuccessIcon + " #4419 " + ciApprovedIcon,
+			want:   ciSuccessIcon + " #4419 passed " + ciApprovedIcon + " approved",
 		},
 		{
 			// The two facts are independent, and both need acting on.
 			name:   "a red build and an approval are shown together",
 			status: ci.Status{State: ci.StateFailure, PRNumber: 4419, Review: ci.ReviewApproved},
-			want:   ciFailureIcon + " #4419 " + ciApprovedIcon,
+			want:   ciFailureIcon + " #4419 failed " + ciApprovedIcon + " approved",
 		},
 		{
 			// Nothing is going to change about a merged PR, so its review verdict
@@ -230,7 +230,7 @@ func TestPRMarkerPrecedence(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			icon, _ := prMarker(tt.status)
+			icon, _, _ := prMarker(tt.status)
 			require.Equal(t, tt.want, icon)
 		})
 	}
@@ -389,7 +389,7 @@ func TestBadgeLegendCoversEveryGlyph(t *testing.T) {
 		spinnerLegendFrame, strings.TrimSpace(doneChip),
 		ciSuccessIcon, ciFailureIcon, ciPendingIcon, ciMergedIcon, ciClosedIcon, ciNoPRIcon,
 		ciConflictIcon, ciChangesIcon, ciApprovedIcon,
-		upstreamBehindIcon, upstreamAheadIcon, upstreamDivergedIcon,
+		upstreamBehindIcon, upstreamAheadIcon, ciCommentIcon,
 	} {
 		require.Contains(t, legend, icon, "glyph %q is drawn in the list but absent from the legend", icon)
 	}
@@ -490,7 +490,7 @@ func TestTheBadgeShowsAReviewVerdictAndFeedbackTogether(t *testing.T) {
 		Review:   ci.ReviewApproved,
 		Feedback: ci.FeedbackOutstanding,
 	}
-	plainBadge, _ := ciBadge(status, lipgloss.NoColor{})
+	plainBadge, _ := ciBadge(status, lipgloss.NoColor{}, false)
 	require.Equal(t, "✓ #4471 ★ ❞", plainBadge)
 }
 
@@ -498,7 +498,7 @@ func TestTheBadgeShowsAReviewVerdictAndFeedbackTogether(t *testing.T) {
 // conversation is over, and a closed one's is moot.
 func TestATerminalPullRequestCarriesNoFeedbackMarker(t *testing.T) {
 	for _, state := range []ci.State{ci.StateMerged, ci.StateClosed, ci.StateNoPR} {
-		plainBadge, _ := ciBadge(ci.Status{State: state, Feedback: ci.FeedbackOutstanding}, lipgloss.NoColor{})
+		plainBadge, _ := ciBadge(ci.Status{State: state, Feedback: ci.FeedbackOutstanding}, lipgloss.NoColor{}, false)
 		require.NotContains(t, plainBadge, ciCommentIcon, "state %v", state)
 	}
 }
@@ -507,8 +507,8 @@ func TestATerminalPullRequestCarriesNoFeedbackMarker(t *testing.T) {
 // from the branch name's width budget, so a span added to one and not the other
 // overflows the pane.
 func TestTheFeedbackMarkerIsCountedInTheBadgeWidth(t *testing.T) {
-	quiet, _ := ciBadge(ci.Status{State: ci.StateSuccess, PRNumber: 4473}, lipgloss.NoColor{})
-	noisy, _ := ciBadge(ci.Status{State: ci.StateSuccess, PRNumber: 4473, Feedback: ci.FeedbackAddressed}, lipgloss.NoColor{})
+	quiet, _ := ciBadge(ci.Status{State: ci.StateSuccess, PRNumber: 4473}, lipgloss.NoColor{}, false)
+	noisy, _ := ciBadge(ci.Status{State: ci.StateSuccess, PRNumber: 4473, Feedback: ci.FeedbackAddressed}, lipgloss.NoColor{}, false)
 
 	require.Equal(t, runewidth.StringWidth(quiet)+2, runewidth.StringWidth(noisy),
 		"the marker and its leading space must be in the width the caller budgets")
@@ -975,7 +975,7 @@ func TestSyncBadgeSaysNothingWhenThereIsNothingToSay(t *testing.T) {
 		{},
 		{Ref: "origin/review"},
 	} {
-		plain, styled := syncBadge(status, lipgloss.NoColor{})
+		plain, styled := syncBadge(status, lipgloss.NoColor{}, false)
 		require.Empty(t, plain)
 		require.Empty(t, styled)
 	}
@@ -989,12 +989,14 @@ func TestSyncBadgeCountsBothDirections(t *testing.T) {
 	}{
 		{"behind", upstream.Status{Ref: "origin/review", Behind: 3}, upstreamBehindIcon + "3"},
 		{"ahead", upstream.Status{Ref: "origin/review", Ahead: 2}, upstreamAheadIcon + "2"},
-		// Both counts, because the choice of what to do about it depends on them.
-		{"diverged", upstream.Status{Ref: "origin/review", Behind: 3, Ahead: 2}, upstreamDivergedIcon + "3/2"},
+		// Both counts, each behind its own arrow, because the choice of what to do
+		// about it depends on them -- and "⇅3/2" does not say which is which.
+		{"diverged", upstream.Status{Ref: "origin/review", Behind: 3, Ahead: 2},
+			upstreamAheadIcon + "2 " + upstreamBehindIcon + "3"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			plain, styled := syncBadge(tt.status, lipgloss.NoColor{})
+			plain, styled := syncBadge(tt.status, lipgloss.NoColor{}, false)
 			require.Equal(t, tt.want, plain)
 			require.NotEmpty(t, styled)
 		})
@@ -1010,7 +1012,7 @@ func TestSyncBadgeWidthMatchesItsPlainForm(t *testing.T) {
 		{Ref: "origin/review", Ahead: 4},
 		{Ref: "origin/review", Behind: 12, Ahead: 4},
 	} {
-		plain, styled := syncBadge(status, lipgloss.NoColor{})
+		plain, styled := syncBadge(status, lipgloss.NoColor{}, false)
 		require.Equal(t, runewidth.StringWidth(plain), lipgloss.Width(styled))
 	}
 }
@@ -1221,4 +1223,41 @@ func TestAnUnstartedRowSaysWhatItsBranchWillBe(t *testing.T) {
 	require.NotContains(t, echoed, "TASK-5901", "an echoed preview says nothing")
 	require.NotContains(t, echoed, branchIcon,
 		"the note is not a branch and must not wear the branch glyph")
+}
+
+// The marks are only legible if you know them, and nobody has the help screen
+// open while reading the list. Where there is room, each one says what it means.
+func TestBadgesSpellThemselvesOutWhenThereIsRoom(t *testing.T) {
+	wide, inst := newTestRenderer(t, 90, "feature", ci.Status{State: ci.StateFailure, PRNumber: 4559, Review: ci.ReviewChangesRequested})
+	inst.SetUpstreamStatus(upstream.Status{Ref: "origin/x", Ahead: 17, Behind: 2})
+
+	line := plain(branchLineOf(t, wide.Render(inst, 1, false, false, false)))
+	require.Contains(t, line, upstreamAheadIcon+"17 "+upstreamBehindIcon+"2 diverged")
+	require.Contains(t, line, ciFailureIcon+" #4559 failed")
+	require.Contains(t, line, ciChangesIcon+" changes")
+
+	// And where there is not, the words give way rather than the branch name:
+	// cutting the name to make room for the word explaining a badge would be
+	// paying for the explanation with the thing being explained.
+	narrow, _ := newTestRenderer(t, 44, "feature", ci.Status{State: ci.StateFailure, PRNumber: 4559, Review: ci.ReviewChangesRequested})
+	narrow.setWidth(44)
+	line = plain(branchLineOf(t, narrow.Render(inst, 1, false, false, false)))
+	require.Contains(t, line, "feature", "the branch name outranks the words")
+	require.Contains(t, line, ciFailureIcon+" #4559", "the marks themselves stay")
+	require.NotContains(t, line, "failed")
+	require.NotContains(t, line, "diverged")
+}
+
+// A short branch name is not a squeezed one. The guard that trades the badges
+// away to protect the name compared the surviving characters against a flat
+// minimum, so a session on branch "noerr" read as permanently squeezed and lost
+// its build verdict and its remote counts on a pane with sixty columns spare.
+func TestAShortBranchNameKeepsItsBadges(t *testing.T) {
+	r, inst := newTestRenderer(t, 80, "noerr", ci.Status{State: ci.StateSuccess, PRNumber: 4561})
+	inst.SetUpstreamStatus(upstream.Status{Ref: "origin/x", Behind: 3})
+
+	line := plain(branchLineOf(t, r.Render(inst, 1, false, false, false)))
+	require.Contains(t, line, "noerr", "the name is short, not cut")
+	require.Contains(t, line, "#4561")
+	require.Contains(t, line, upstreamBehindIcon+"3")
 }
