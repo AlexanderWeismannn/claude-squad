@@ -676,6 +676,10 @@ func TestTheNamingRowShowsWhatIsHappening(t *testing.T) {
 	require.Contains(t, empty, "name this session", "and a placeholder says what is wanted")
 	require.NotContains(t, empty, readyIcon,
 		"a session that does not exist yet must not claim a status")
+	// The second line previews the branch, and with nothing typed there is no
+	// branch to preview -- a blank band under the cursor that reads as a
+	// half-drawn row rather than as a field waiting for input.
+	require.Contains(t, empty, namingBranchHint, "the empty preview line has to say what it is for")
 
 	// Typing previews the branch the name will create -- the one place the prefix
 	// and sanitising rules are visible before they have already been applied.
@@ -689,6 +693,58 @@ func TestTheNamingRowShowsWhatIsHappening(t *testing.T) {
 	r.naming = true
 	other := plain(r.Render(inst, 2, false, false, false))
 	require.NotContains(t, other, namingCursor)
+}
+
+// The row being named is a selected row, so it is also a continuous bar -- and
+// it was the one row that was not.
+//
+// The placeholder and the cursor were styled spans inside a cell lipgloss.Place
+// padded with plain spaces, and the status mark spent its two columns on an
+// empty string. Each ends in a reset, so from the placeholder rightwards the
+// row fell back to the terminal's own background: a dark input-box-shaped bar
+// through the middle of the highlight, and a notch out of its corner.
+func TestTheNamingRowIsStillAnUnbrokenBar(t *testing.T) {
+	previous := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	t.Cleanup(func() { lipgloss.SetColorProfile(previous) })
+	before := theme.Current()
+	t.Cleanup(func() { theme.Set(before) })
+	solarized, ok := theme.Builtin("solarized")
+	require.True(t, ok)
+	theme.Set(solarized)
+
+	sp := spinner.New()
+	r := &InstanceRenderer{spinner: &sp}
+
+	for _, width := range []int{30, 46, 80, 120} {
+		r.setWidth(width)
+		named, err := session.NewInstance(session.InstanceOptions{Title: "", Path: ".", Program: "echo"})
+		require.NoError(t, err)
+		settled, err := session.NewInstance(session.InstanceOptions{Title: "session", Path: ".", Program: "echo"})
+		require.NoError(t, err)
+		settled.Status = session.Ready
+
+		for _, name := range []string{"", "my-feature"} {
+			require.NoError(t, named.SetTitle(name))
+			r.naming, r.branchPreview = true, ""
+			if name != "" {
+				r.branchPreview = "TASK-" + name
+			}
+
+			rows := strings.Split(r.Render(named, 5, true, false, true), "\n")
+			for n, line := range rows {
+				require.Empty(t, unbackedRunes(line),
+					"width %d, name %q, line %d: the naming row's bar is broken", width, name, n)
+			}
+			// And it stays the width of every other row: the status mark's column is
+			// spent while naming, not reclaimed, so the row must not shrink.
+			r.naming = false
+			for n, line := range strings.Split(r.Render(settled, 1, true, false, false), "\n") {
+				require.Equal(t, lipgloss.Width(line), lipgloss.Width(rows[n]),
+					"width %d, name %q, line %d: naming changed the row width", width, name, n)
+			}
+		}
+	}
 }
 
 // The list and the pane beside it both led with the same blank gap, so every

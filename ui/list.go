@@ -148,6 +148,9 @@ func applyListTheme() {
 		Foreground(theme.Color(theme.AccentText)).
 		Bold(true)
 	namingPlaceholderStyle = lipgloss.NewStyle().Foreground(theme.Color(theme.Muted)).Italic(true)
+	// The caret is the one thing on the row that has to be found instantly, so it
+	// takes the accent rather than the row's own foreground.
+	namingCursorStyle = lipgloss.NewStyle().Foreground(theme.Color(theme.Accent)).Bold(true)
 
 	titleStyle = lipgloss.NewStyle().
 		Padding(1, 1, 0, 1).
@@ -296,10 +299,33 @@ func (r *InstanceRenderer) setWidth(width int) {
 // at a glance the row is read by silhouette, not colour.
 const devStackIcon = "▸"
 
-// namingCursor is the block that marks where typing lands.
-const namingCursor = "▏"
+// namingCursor is the block that marks where typing lands, and
+// namingPlaceholder stands in for the name until there is one.
+const (
+	namingCursor      = "▏"
+	namingPlaceholder = "name this session"
+	// namingBranchHint fills the second line of the row while the name is still
+	// empty. That line previews the branch the name will create, and with nothing
+	// typed it previewed nothing -- a blank band under the cursor that read as a
+	// half-drawn row rather than as a field waiting for input.
+	namingBranchHint = "branch appears as you type"
+)
 
-var namingPlaceholderStyle lipgloss.Style
+var namingPlaceholderStyle, namingCursorStyle lipgloss.Style
+
+// padTo fills a cell out to width with spaces that carry the row's background.
+//
+// lipgloss.Place pads with plain ones, and any styled span inside the cell ends
+// in a reset, so everything after it -- including that padding -- falls back to
+// the terminal's own background: a dark bar running from the styled span to the
+// end of an otherwise highlighted row.
+func padTo(s string, width int, bg lipgloss.TerminalColor) string {
+	pad := width - lipgloss.Width(s)
+	if pad <= 0 {
+		return s
+	}
+	return s + lipgloss.NewStyle().Background(bg).Render(strings.Repeat(" ", pad))
+}
 
 const branchIcon = "Ꮧ"
 
@@ -513,7 +539,9 @@ func (r *InstanceRenderer) statusMark(i *session.Instance, beingNamed bool, bg l
 	// would otherwise carry belongs to the placeholder instance the name is being
 	// collected into, and says something untrue about it.
 	case beingNamed:
-		return "", glyphWidth
+		// Blank, but painted: the column is still spent, and an unstyled hole at
+		// the end of the row shows as a notch bitten out of the selection bar.
+		return lipgloss.NewStyle().Background(bg).Render(strings.Repeat(" ", glyphWidth)), glyphWidth
 	case i.Status == session.Paused:
 		return pausedStyle.Background(bg).Render(pausedIcon), glyphWidth
 	// Loading is the interface rebuilding the session, not the agent working, but
@@ -572,19 +600,30 @@ func (r *InstanceRenderer) Render(i *session.Instance, idx int, selected bool, h
 	// anything was happening. A cursor says where the text is going, and the
 	// placeholder says what is wanted.
 	titleText := i.Title
-	if beingNamed {
-		if titleText == "" {
-			titleText = namingPlaceholderStyle.Render("name this session") + namingCursor
-		} else {
-			titleText += namingCursor
-		}
+	// The placeholder is styled after the width accounting below rather than
+	// before it: runewidth counts an escape sequence as printable text, so a
+	// pre-styled string measures at several times its width here and a
+	// truncation cuts through the middle of a colour code.
+	showPlaceholder := beingNamed && titleText == ""
+	if showPlaceholder {
+		titleText = namingPlaceholder
 	}
 
 	// Cut the title if it's too long
 	_, devMarkBudget := r.devBadge(i, titleS.GetBackground())
 	widthAvail := r.width - 1 - joinWidth - devMarkBudget - runewidth.StringWidth(prefix) - 1
+	if beingNamed {
+		// The cursor sits after the text and has to fit beside it.
+		widthAvail -= runewidth.StringWidth(namingCursor)
+	}
 	if widthAvail > 0 && runewidth.StringWidth(titleText) > widthAvail {
 		titleText = runewidth.Truncate(titleText, widthAvail-3, "...")
+	}
+	if showPlaceholder {
+		titleText = namingPlaceholderStyle.Background(titleS.GetBackground()).Render(titleText)
+	}
+	if beingNamed {
+		titleText += namingCursorStyle.Background(titleS.GetBackground()).Render(namingCursor)
 	}
 	// The stack mark takes its width out of the title's column rather than adding
 	// to the row, so a marked row stays exactly as wide as an unmarked one.
@@ -599,7 +638,7 @@ func (r *InstanceRenderer) Render(i *session.Instance, idx int, selected bool, h
 	gap := lipgloss.NewStyle().Background(titleS.GetBackground()).Render(" ")
 	title := titleS.Render(lipgloss.JoinHorizontal(
 		lipgloss.Left,
-		lipgloss.Place(r.width-1-joinWidth-devMarkWidth, 1, lipgloss.Left, lipgloss.Center, fmt.Sprintf("%s %s", prefix, titleText)),
+		padTo(fmt.Sprintf("%s %s", prefix, titleText), r.width-1-joinWidth-devMarkWidth, titleS.GetBackground()),
 		devMark,
 		gap,
 		join,
@@ -667,10 +706,18 @@ func (r *InstanceRenderer) Render(i *session.Instance, idx int, selected bool, h
 	// While naming, the second line previews the branch the name will create --
 	// the one place the prefix and sanitising rules are visible before they have
 	// already been applied to a branch you are stuck with.
+	showBranchHint := false
 	if beingNamed {
 		rowIcon = branchIcon
 		branch = r.branchPreview
 		branchIsEcho = false
+		// Nothing typed yet, so there is no branch to preview. Say what the line
+		// is for instead of leaving it blank -- styled at the end, for the same
+		// reason the title placeholder is.
+		if branch == "" {
+			branch = namingBranchHint
+			showBranchHint = true
+		}
 	}
 
 	if i.Started() && hasMultipleRepos {
@@ -729,10 +776,16 @@ func (r *InstanceRenderer) Render(i *session.Instance, idx int, selected bool, h
 	}
 	remainingWidth -= runewidth.StringWidth(branch)
 
-	// Add spaces to fill the remaining width.
+	// Add spaces to fill the remaining width. Painted, because the hint below may
+	// have put a style -- and so a reset -- immediately before them.
 	spaces := ""
 	if remainingWidth > 0 {
-		spaces = strings.Repeat(" ", remainingWidth)
+		spaces = lipgloss.NewStyle().Background(descS.GetBackground()).Render(strings.Repeat(" ", remainingWidth))
+	}
+
+	// Styled only now that its width has been counted and any truncation applied.
+	if showBranchHint && branch != "" {
+		branch = namingPlaceholderStyle.Background(descS.GetBackground()).Render(branch)
 	}
 
 	syncSegment := ""
