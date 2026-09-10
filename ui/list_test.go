@@ -1057,3 +1057,58 @@ func TestRenderSyncBadgeDoesNotChangeLineWidth(t *testing.T) {
 		}
 	}
 }
+
+// A truncated name must use every column the row can give it.
+//
+// runewidth.Truncate's budget already includes the tail it appends, so
+// subtracting the ellipsis from the budget as well spent three columns of every
+// truncated row on nothing: the name stopped three characters early and the
+// line ended in blank space.
+func TestTruncationSpendsTheWholeColumn(t *testing.T) {
+	const width = 46
+
+	// The longest name that still fits sets the column: a name one character
+	// longer has to be cut to exactly that, ellipsis included.
+	render := func(t *testing.T, title, branch string) string {
+		t.Helper()
+		sp := spinner.New()
+		r := &InstanceRenderer{spinner: &sp}
+		r.setWidth(width)
+		inst, err := session.NewInstance(session.InstanceOptions{Title: title, Path: ".", Program: "echo"})
+		require.NoError(t, err)
+		inst.Branch = branch
+		inst.SetCurrentBranch(branch)
+		return plain(r.Render(inst, 1, false, false, false))
+	}
+
+	name := func(n int) string { return "T-" + strings.Repeat("x", n) }
+
+	// Titles: grow until one is cut, then compare against the last one that was not.
+	var fits string
+	for n := 1; n < 200; n++ {
+		out := render(t, name(n), "b")
+		if strings.Contains(out, "...") {
+			require.NotEmpty(t, fits, "no title ever fit at width %d", width)
+			require.Equal(t, runewidth.StringWidth(fits),
+				runewidth.StringWidth(strings.TrimSpace(lineContaining(t, out, "..."))),
+				"a cut title should fill the column the longest uncut one did")
+			break
+		}
+		fits = strings.TrimSpace(lineContaining(t, out, name(n)))
+	}
+
+	// Branches: same property on the second line, whose budget is computed
+	// separately and made the same mistake.
+	var branchFits string
+	for n := 1; n < 200; n++ {
+		out := render(t, "s", name(n))
+		line := strings.TrimSpace(branchLineOf(t, out))
+		if strings.Contains(line, "...") {
+			require.NotEmpty(t, branchFits, "no branch ever fit at width %d", width)
+			require.Equal(t, runewidth.StringWidth(branchFits), runewidth.StringWidth(line),
+				"a cut branch should fill the column the longest uncut one did")
+			break
+		}
+		branchFits = line
+	}
+}

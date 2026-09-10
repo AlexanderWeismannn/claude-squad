@@ -617,7 +617,10 @@ func (r *InstanceRenderer) Render(i *session.Instance, idx int, selected bool, h
 		widthAvail -= runewidth.StringWidth(namingCursor)
 	}
 	if widthAvail > 0 && runewidth.StringWidth(titleText) > widthAvail {
-		titleText = runewidth.Truncate(titleText, widthAvail-3, "...")
+		// runewidth.Truncate's budget INCLUDES the tail it appends, so subtracting
+		// the ellipsis here as well spent three columns of every truncated title on
+		// nothing: "TASK-5901-signals-de..." where "TASK-5901-signals-dedup" fit.
+		titleText = runewidth.Truncate(titleText, widthAvail, "...")
 	}
 	if showPlaceholder {
 		titleText = namingPlaceholderStyle.Background(titleS.GetBackground()).Render(titleText)
@@ -770,8 +773,9 @@ func (r *InstanceRenderer) Render(i *session.Instance, idx int, selected bool, h
 		if remainingWidth < 3 {
 			branch = ""
 		} else {
-			// We know the remainingWidth is at least 4 and branch is longer than that, so this is safe.
-			branch = runewidth.Truncate(branch, remainingWidth-3, "...")
+			// The ellipsis comes out of this budget rather than being added to it,
+			// so the branch keeps every column the line actually has.
+			branch = runewidth.Truncate(branch, remainingWidth, "...")
 		}
 	}
 	remainingWidth -= runewidth.StringWidth(branch)
