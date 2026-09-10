@@ -930,6 +930,14 @@ func (l *List) Kill() {
 	}
 	targetInstance := l.items[l.selectedIdx]
 
+	// Before the worktree goes: both lookups are cached on its path, and a killed
+	// session is the one moment either can be told the path will never be asked
+	// about again.
+	if worktree, err := targetInstance.GetGitWorktree(); err == nil {
+		ci.Forget(worktree.GetRepoPath(), worktree.GetWorktreePath())
+		upstream.Forget(worktree.GetWorktreePath())
+	}
+
 	// Kill the tmux session
 	if err := targetInstance.Kill(); err != nil {
 		log.ErrorLog.Printf("could not kill instance: %v", err)

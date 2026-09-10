@@ -131,6 +131,40 @@ var (
 	ssMissing bool
 )
 
+// listenerTTL is how long one `ss` listing answers for.
+//
+// The listing is system-wide, so every own_cwd check in a poll is asking the
+// same question, and a listener's pid does not change while it holds the port.
+// Without the cache each check spawned its own `ss` -- two per poll here, twice
+// a second -- to parse the same table twice. Short enough that a server
+// restarting on the same port is attributed correctly within one poll.
+const listenerTTL = 2 * time.Second
+
+var (
+	lsnMu    sync.Mutex
+	lsnAt    time.Time
+	lsnTable string
+)
+
+// listeners returns the current `ss` listing, reusing the last one while it is
+// younger than listenerTTL. force skips the cache, for the caller that has
+// already proved the cached answer cannot be right.
+func listeners(force bool) (string, error) {
+	lsnMu.Lock()
+	defer lsnMu.Unlock()
+	if !force && lsnTable != "" && time.Since(lsnAt) < listenerTTL {
+		return lsnTable, nil
+	}
+
+	// -H drops the header, -n keeps ports numeric, -p names the owning process.
+	out, err := exec.Command(ssPath, "-ltnpH").Output()
+	if err != nil {
+		return "", fmt.Errorf("ss: %w", err)
+	}
+	lsnTable, lsnAt = string(out), time.Now()
+	return lsnTable, nil
+}
+
 // portOwnerCwd returns the working directory of the process listening on target,
 // or "" when nothing could be attributed. target is host:port, or a URL.
 func portOwnerCwd(target string) (string, error) {
@@ -152,13 +186,30 @@ func portOwnerCwd(target string) (string, error) {
 		return "", fmt.Errorf("ss unavailable")
 	}
 
-	// -H drops the header, -n keeps ports numeric, -p names the owning process.
-	out, err := exec.Command(ssPath, "-ltnpH").Output()
+	// The dial that got us here proved something is listening, so a listing
+	// without this port in it is a stale listing rather than an answer -- a
+	// server that has only just bound the port. Refresh once and look again;
+	// the steady state is a hit on the first pass.
+	out, err := listeners(false)
 	if err != nil {
-		return "", fmt.Errorf("ss: %w", err)
+		return "", err
 	}
+	owner, found := ownerOf(out, port)
+	if !found {
+		if out, err = listeners(true); err != nil {
+			return "", err
+		}
+		owner, _ = ownerOf(out, port)
+	}
+	return owner, nil
+}
 
-	for _, line := range strings.Split(string(out), "\n") {
+// ownerOf scans an `ss` listing for the working directory of whatever listens on
+// port. found distinguishes "no process listed for this port" from "listed, but
+// its cwd could not be read": the first means the listing is stale or the port
+// is not held, the second that the owner is real but unreadable.
+func ownerOf(out, port string) (cwd string, found bool) {
+	for _, line := range strings.Split(out, "\n") {
 		fields := strings.Fields(line)
 		// Local address is the 4th column: State Recv-Q Send-Q Local Peer [users]
 		if len(fields) < 4 || portOf(fields[3]) != port {
@@ -168,15 +219,16 @@ func portOwnerCwd(target string) (string, error) {
 		if m == nil {
 			continue
 		}
-		cwd, err := os.Readlink("/proc/" + m[1] + "/cwd")
+		found = true
+		link, err := os.Readlink("/proc/" + m[1] + "/cwd")
 		if err != nil {
 			// A process we cannot read is one we cannot attribute; keep looking,
 			// since a port can be bound on several addresses by several pids.
 			continue
 		}
-		return cwd, nil
+		return link, true
 	}
-	return "", nil
+	return "", found
 }
 
 // portOf extracts the port from host:port, [::1]:port or a URL.

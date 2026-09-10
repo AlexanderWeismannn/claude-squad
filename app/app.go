@@ -16,6 +16,7 @@ import (
 	"adroit/ui/overlay"
 	"context"
 	"fmt"
+	"hash/fnv"
 	"os"
 	"path/filepath"
 	"strings"
@@ -104,6 +105,13 @@ type home struct {
 	errBox *ui.ErrBox
 	// global spinner instance. we plumb this down to where it's needed
 	spinner spinner.Model
+	// spinnerRunning is whether the animation's tick chain is alive. The chain
+	// ends when nothing on screen is animating, so something has to know to start
+	// it again -- see spinnerNeeded.
+	spinnerRunning bool
+	// previewHash fingerprints the capture the preview pane is currently showing,
+	// so the tick can tell a pane that has not changed from one that has.
+	previewHash uint64
 	// textInputOverlay handles text input with state
 	textInputOverlay *overlay.TextInputOverlay
 	// textOverlay displays text information
@@ -271,14 +279,11 @@ func (m *home) updateHandleWindowSizeEvent(msg tea.WindowSizeMsg) {
 func (m *home) Init() tea.Cmd {
 	// Upon starting, we want to start the spinner. Whenever we get a spinner.TickMsg, we
 	// update the spinner, which sends a new spinner.TickMsg. I think this lasts forever lol.
+	m.spinnerRunning = true
 	return tea.Batch(
 		m.spinner.Tick,
-		func() tea.Msg {
-			time.Sleep(100 * time.Millisecond)
-			return previewTickMsg{}
-		},
-		tickUpdateMetadataCmd(
-			m.snapshotActiveInstances(), m.list.GetSelectedInstance(),
+		m.previewTick(),
+		tickUpdateMetadataCmd(m.planMetadata(m.snapshotActiveInstances()),
 			m.appConfig.CIStatusEnabled(), m.appConfig.UpstreamStatusEnabled(), m.devStack),
 	)
 }
@@ -288,14 +293,17 @@ func (m *home) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case hideErrMsg:
 		m.errBox.Clear()
 	case previewTickMsg:
-		cmd := m.instanceChanged()
-		return m, tea.Batch(
-			cmd,
-			func() tea.Msg {
-				time.Sleep(100 * time.Millisecond)
-				return previewTickMsg{}
-			},
-		)
+		var cmd tea.Cmd
+		if msg.hasContent {
+			// The capture is in hand, so nothing here touches tmux: apply it and
+			// sync the panes that read cached state.
+			m.previewHash = msg.hash
+			m.tabbedWindow.ApplyPreviewCapture(m.list.GetSelectedInstance(), msg.content)
+			m.syncSelection()
+		} else {
+			cmd = m.instanceChanged()
+		}
+		return m, tea.Batch(cmd, m.previewTick())
 	case keyupMsg:
 		m.menu.ClearKeydown()
 		return m, nil
@@ -378,22 +386,34 @@ func (m *home) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			default:
 				r.instance.SetStatus(session.Ready)
 			}
-			if r.diffStats != nil && r.diffStats.Error != nil {
-				if !strings.Contains(r.diffStats.Error.Error(), "base commit SHA not set") {
-					log.WarningLog.Printf("could not update diff stats: %v", r.diffStats.Error)
+			// A skipped diff is not an empty one: leave the counts the row is
+			// already showing in place.
+			if r.diffComputed {
+				if r.diffStats != nil && r.diffStats.Error != nil {
+					if !strings.Contains(r.diffStats.Error.Error(), "base commit SHA not set") {
+						log.WarningLog.Printf("could not update diff stats: %v", r.diffStats.Error)
+					}
+					r.instance.SetDiffStats(nil, false)
+				} else {
+					r.instance.SetDiffStats(r.diffStats, r.diffContent)
 				}
-				r.instance.SetDiffStats(nil)
-			} else {
-				r.instance.SetDiffStats(r.diffStats)
 			}
 			r.instance.SetCIStatus(r.ciStatus)
 			r.instance.SetUpstreamStatus(r.upstream)
-			r.instance.SetCurrentBranch(r.currentBranch)
+			if r.branchResolved {
+				r.instance.SetCurrentBranch(r.currentBranch)
+			}
 		}
 		m.syncDevBadge()
-		return m, tickUpdateMetadataCmd(
-			m.snapshotActiveInstances(), m.list.GetSelectedInstance(),
+		next := tickUpdateMetadataCmd(m.planMetadata(m.snapshotActiveInstances()),
 			m.appConfig.CIStatusEnabled(), m.appConfig.UpstreamStatusEnabled(), m.devStack)
+		// A session that has picked work back up needs the animation restarted;
+		// its own tick chain ended when nothing was moving.
+		if !m.spinnerRunning && m.spinnerNeeded() {
+			m.spinnerRunning = true
+			return m, tea.Batch(next, m.spinner.Tick)
+		}
+		return m, next
 	case runUpdateMsg:
 		return m, runUpdateCmd(msg)
 	case updateDoneMsg:
@@ -481,6 +501,10 @@ func (m *home) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		return m, tea.Batch(tea.WindowSize(), m.instanceChanged())
 	case spinner.TickMsg:
+		if !m.spinnerNeeded() {
+			m.spinnerRunning = false
+			return m, nil
+		}
 		var cmd tea.Cmd
 		m.spinner, cmd = m.spinner.Update(msg)
 		return m, cmd
@@ -1127,6 +1151,17 @@ func (m *home) handleKeyPress(msg tea.KeyMsg) (mod tea.Model, cmd tea.Cmd) {
 	}
 }
 
+// syncSelection points the panes and the menu at the selected session. Reads
+// cached state only -- no captures, no git -- so it is safe to run on every
+// preview tick, where the expensive half has already been done off the loop.
+func (m *home) syncSelection() {
+	// selected may be nil
+	selected := m.list.GetSelectedInstance()
+	m.tabbedWindow.UpdateDiff(selected)
+	m.tabbedWindow.SetInstance(selected)
+	m.menu.SetInstance(selected)
+}
+
 // instanceChanged updates the preview pane, menu, and diff pane based on the selected instance. It returns an error
 // Cmd if there was any error.
 // syncDevBadge pushes the stack's current verdict onto the row that owns it.
@@ -1246,13 +1281,8 @@ func (m *home) syncNaming(on bool) {
 }
 
 func (m *home) instanceChanged() tea.Cmd {
-	// selected may be nil
+	m.syncSelection()
 	selected := m.list.GetSelectedInstance()
-
-	m.tabbedWindow.UpdateDiff(selected)
-	m.tabbedWindow.SetInstance(selected)
-	// Update menu with current instance
-	m.menu.SetInstance(selected)
 
 	// If there's no selected instance, we don't need to update the preview.
 	if err := m.tabbedWindow.UpdatePreview(selected); err != nil {
@@ -1285,8 +1315,29 @@ func (m *home) keydownCallback(name keys.KeyName) tea.Cmd {
 // hideErrMsg implements tea.Msg and clears the error text from the screen.
 type hideErrMsg struct{}
 
-// previewTickMsg implements tea.Msg and triggers a preview update
-type previewTickMsg struct{}
+// previewTickMsg drives the preview pane, carrying the capture the tick already
+// took when it took one.
+//
+// The tick used to fire unconditionally every 100ms and have Update do the
+// capture, which put a subprocess in the event loop ten times a second and
+// re-rendered the whole interface whether or not a byte of the pane had changed.
+// Now the capture happens in the command, and a pane that has not changed
+// produces no message at all -- and so no render.
+type previewTickMsg struct {
+	content    string
+	hasContent bool
+	hash       uint64
+}
+
+const (
+	// previewInterval is how often the selected session's pane is sampled.
+	previewInterval = 100 * time.Millisecond
+	// previewFloor is how long the tick will go without emitting anything at all.
+	// A pane can be still while the state around it is not -- a session going
+	// paused, an instance being named -- and this is the ceiling on how long the
+	// pane can lag those.
+	previewFloor = time.Second
+)
 
 type instanceChangedMsg struct{}
 
@@ -1332,19 +1383,127 @@ func (m *home) runBranchSearch(filter string, version uint64) tea.Cmd {
 	}
 }
 
+// previewTickCmd samples the selected session's pane until it differs from what
+// the pane is already showing, then hands the capture back.
+//
+// capture is false wherever there is nothing to sample -- another tab is open,
+// the pane is in scroll mode, the session is paused or not started -- and there
+// the command degrades to a plain 100ms tick, which is what it always was.
+func previewTickCmd(selected *session.Instance, capture bool, lastHash uint64) tea.Cmd {
+	return func() tea.Msg {
+		deadline := time.Now().Add(previewFloor)
+		for {
+			time.Sleep(previewInterval)
+			if !capture {
+				return previewTickMsg{}
+			}
+			content, err := selected.Preview()
+			if err != nil {
+				// Let Update take the ordinary path, which reports it in the pane.
+				return previewTickMsg{}
+			}
+			if h := hashPreview(content); h != lastHash || time.Now().After(deadline) {
+				return previewTickMsg{content: content, hasContent: true, hash: h}
+			}
+		}
+	}
+}
+
+// hashPreview fingerprints a capture. FNV-1a because the only question asked of
+// it is "same as last time", over a few tens of kilobytes, a few times a second.
+func hashPreview(content string) uint64 {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(content))
+	return h.Sum64()
+}
+
+// previewTick builds the next preview tick from the current state of the
+// interface.
+func (m *home) previewTick() tea.Cmd {
+	selected := m.list.GetSelectedInstance()
+	capture := selected != nil &&
+		selected.Started() && selected.Status != session.Paused &&
+		m.tabbedWindow.IsInPreviewTab() && !m.tabbedWindow.IsPreviewInScrollMode()
+	return previewTickCmd(selected, capture, m.previewHash)
+}
+
+// spinnerNeeded reports whether anything on screen is animating.
+//
+// The spinner used to re-tick forever, so an interface with nothing moving in it
+// still re-rendered twelve times a second for the life of the process. Stopping
+// the chain when nothing spins means an idle list renders only when something
+// actually changes; the metadata tick re-evaluates this twice a second, so the
+// animation restarts within a tick of a session picking work back up.
+func (m *home) spinnerNeeded() bool {
+	if m.instanceStarting {
+		return true
+	}
+	for _, inst := range m.list.GetInstances() {
+		if inst.Status == session.Loading {
+			return true
+		}
+		switch inst.GetActivity() {
+		case session.ActivityWorking, session.ActivityShell:
+			return true
+		}
+	}
+	return false
+}
+
 // instanceMetaResult holds the results of a single instance's metadata update,
 // computed in a background goroutine.
 type instanceMetaResult struct {
 	instance *session.Instance
 	// pane is one capture's worth of everything the session's pane says.
-	pane      tmux.PaneState
-	diffStats *git.DiffStats
-	ciStatus  ci.Status
-	upstream  upstream.Status
+	pane tmux.PaneState
+	// diffStats is nil both when there was nothing to compute and when the tick
+	// deliberately skipped the computation, which diffComputed distinguishes: a
+	// skipped diff must leave the last good counts on the row rather than blank
+	// them.
+	diffStats    *git.DiffStats
+	diffComputed bool
+	diffContent  bool
+	ciStatus     ci.Status
+	upstream     upstream.Status
 	// currentBranch is "" when the worktree's HEAD could not be resolved, which
-	// the instance reads as "keep the recorded name".
-	currentBranch string
+	// the instance reads as "keep the recorded name". Only meaningful when
+	// branchResolved is set, for the same reason as diffComputed.
+	currentBranch  string
+	branchResolved bool
 }
+
+// metadataPlan is what one instance's slot in a tick is allowed to do.
+//
+// Decided on the main thread, where the instance's timestamps can be read
+// without racing the renderer, and handed to the goroutine that does the work.
+type metadataPlan struct {
+	instance *session.Instance
+	// diffDue is true when the diff is old enough to recompute regardless of
+	// whether the pane changed.
+	diffDue bool
+	// wantContent is true when the Diff tab is showing this session, which is the
+	// only time the full diff text is worth loading.
+	wantContent bool
+	// branchDue is true when the checked-out branch is worth re-reading.
+	branchDue bool
+}
+
+const (
+	// diffMaxAgeSelected and diffMaxAgeOther are the floors under the
+	// pane-changed gate: how long a diff can go unrecomputed when nothing has
+	// been drawn to the session's pane at all.
+	//
+	// The selected row is the one being read, so it gets the tighter floor. The
+	// rest are decoration on a line that is mostly branch name, and five seconds
+	// of lag in a line count nobody is looking at is not a defect worth two
+	// subprocesses a second.
+	diffMaxAgeSelected = 2 * time.Second
+	diffMaxAgeOther    = 5 * time.Second
+	// branchMaxAge is how long a resolved branch name is trusted. Renaming or
+	// switching a branch inside a worktree is legitimate but rare, and the name
+	// is only used for display.
+	branchMaxAge = 30 * time.Second
+)
 
 // runUpdateMsg asks the update loop to start bringing a worktree up to date.
 //
@@ -1398,6 +1557,33 @@ func (m *home) snapshotActiveInstances() []*session.Instance {
 	return out
 }
 
+// planMetadata decides, on the main thread, what the next tick is allowed to
+// spend on each session.
+func (m *home) planMetadata(active []*session.Instance) []metadataPlan {
+	selected := m.list.GetSelectedInstance()
+	// The full diff text is only ever rendered by the diff pane. Computed for the
+	// selected session on every tick regardless of which tab was open, it was a
+	// whole diff loaded into memory twice a second to be thrown away.
+	diffTabOpen := m.tabbedWindow.IsInDiffTab()
+
+	plans := make([]metadataPlan, 0, len(active))
+	for _, inst := range active {
+		maxAge := diffMaxAgeOther
+		wantContent := false
+		if inst == selected {
+			maxAge = diffMaxAgeSelected
+			wantContent = diffTabOpen
+		}
+		plans = append(plans, metadataPlan{
+			instance:    inst,
+			diffDue:     inst.DiffStale(maxAge, wantContent),
+			wantContent: wantContent,
+			branchDue:   inst.BranchStale(branchMaxAge),
+		})
+	}
+	return plans
+}
+
 // tickUpdateMetadataCmd returns a self-chaining Cmd that sleeps 500ms, then performs
 // expensive metadata I/O (tmux capture, git diff) in parallel background goroutines.
 // Because it only re-schedules after completing, overlapping ticks are impossible.
@@ -1407,33 +1593,46 @@ func (m *home) snapshotActiveInstances() []*session.Instance {
 // Only the selected instance gets a full diff (with Content); the rest get a
 // lightweight numstat-only summary. This keeps per-instance memory bounded
 // since the diff pane only ever renders the selected one.
-func tickUpdateMetadataCmd(active []*session.Instance, selected *session.Instance, ciEnabled, upstreamEnabled bool, stack *dev.Stack) tea.Cmd {
+func tickUpdateMetadataCmd(plans []metadataPlan, ciEnabled, upstreamEnabled bool, stack *dev.Stack) tea.Cmd {
 	return func() tea.Msg {
 		time.Sleep(500 * time.Millisecond)
 
-		// On the same tick rather than a timer of its own: the probes are a dial
-		// and two local sockets, far cheaper than the diff this tick already
-		// computes, and a second ticker would be a second source of truth about
-		// how often the interface refreshes.
-		stack.Poll()
+		// Detached, not waited on. Every readiness probe is a network operation
+		// with a timeout, and on this goroutine a hung one held up the diff and
+		// status of every session in the list; the stack writes its own state and
+		// the interface reads it on the next render. Poll paces itself and
+		// refuses to overlap, so calling it every tick costs nothing once the
+		// lamps are green.
+		go stack.Poll()
 
-		if len(active) == 0 {
+		if len(plans) == 0 {
 			return metadataUpdateDoneMsg{}
 		}
 
-		results := make([]instanceMetaResult, len(active))
+		results := make([]instanceMetaResult, len(plans))
 		var wg sync.WaitGroup
-		for idx, inst := range active {
+		for idx, plan := range plans {
 			wg.Add(1)
-			go func(i int, instance *session.Instance) {
+			go func(i int, plan metadataPlan) {
 				defer wg.Done()
+				instance := plan.instance
 				r := &results[i]
 				r.instance = instance
 				r.pane = instance.PollPane()
-				if instance == selected {
-					r.diffStats = instance.ComputeDiff()
-				} else {
-					r.diffStats = instance.ComputeDiffNumstat()
+
+				// The capture above is the cheap half of this tick, and it answers
+				// the expensive half's question: a session whose pane has not
+				// changed has almost certainly not written to disk either, so the
+				// diff it produced last time still stands. plan.diffDue is the
+				// floor under that inference.
+				if plan.diffDue || r.pane.Updated {
+					r.diffComputed = true
+					r.diffContent = plan.wantContent
+					if plan.wantContent {
+						r.diffStats = instance.ComputeDiff()
+					} else {
+						r.diffStats = instance.ComputeDiffNumstat()
+					}
 				}
 				if ciEnabled {
 					r.ciStatus = ciStatusFor(instance)
@@ -1441,10 +1640,11 @@ func tickUpdateMetadataCmd(active []*session.Instance, selected *session.Instanc
 				if upstreamEnabled {
 					r.upstream = upstreamStatusFor(instance)
 				}
-				// One cheap `git rev-parse` beside the diff this tick already
-				// computes, which is far the more expensive of the two.
-				r.currentBranch = instance.ResolveCurrentBranch()
-			}(idx, inst)
+				if plan.branchDue {
+					r.branchResolved = true
+					r.currentBranch = instance.ResolveCurrentBranch()
+				}
+			}(idx, plan)
 		}
 		wg.Wait()
 

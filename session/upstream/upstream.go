@@ -108,6 +108,9 @@ func Get(repoPath, worktreePath, fallbackBranch string) Status {
 
 	mu.Lock()
 	defer mu.Unlock()
+	if len(cache) > 1 {
+		sweepLocked()
+	}
 	e := cache[worktreePath]
 	if time.Since(e.status.FetchedAt) > ttl && !e.fetching {
 		e.fetching = true
@@ -124,6 +127,34 @@ func Peek(worktreePath string) Status {
 	mu.Lock()
 	defer mu.Unlock()
 	return cache[worktreePath].status
+}
+
+// sweepAge is how long an untouched entry survives, as a backstop under Forget:
+// a worktree removed by hand announces nothing, and neither map would ever
+// otherwise shrink.
+const sweepAge = time.Hour
+
+// sweepLocked drops cache and gate entries nothing has asked about in sweepAge.
+func sweepLocked() {
+	for k, e := range cache {
+		if time.Since(e.status.FetchedAt) > sweepAge && !e.fetching {
+			delete(cache, k)
+		}
+	}
+	for k, f := range fetches {
+		if time.Since(f.last) > sweepAge && !f.inFlight {
+			delete(fetches, k)
+		}
+	}
+}
+
+// Forget drops a worktree's cached counts for good. Called when a session is
+// killed, where Invalidate's "recompute next tick" is the wrong answer: there
+// will be no next tick, and the path is gone.
+func Forget(worktreePath string) {
+	mu.Lock()
+	defer mu.Unlock()
+	delete(cache, worktreePath)
 }
 
 // Invalidate drops a worktree's cached counts so the next tick recomputes them.

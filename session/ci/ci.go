@@ -144,6 +144,9 @@ func Get(repoPath, worktreePath, fallbackBranch string) Status {
 
 	mu.Lock()
 	defer mu.Unlock()
+	if len(cache) > 1 {
+		sweepLocked()
+	}
 	e := cache[key]
 	if time.Since(e.status.FetchedAt) > ttl && !e.fetching {
 		e.fetching = true
@@ -151,6 +154,33 @@ func Get(repoPath, worktreePath, fallbackBranch string) Status {
 		go refresh(key, repoPath, worktreePath, fallbackBranch)
 	}
 	return e.status
+}
+
+// Forget drops a worktree's cached verdict. Called when a session is killed:
+// the cache is keyed on a path that no longer exists, and nothing else would
+// ever evict it.
+func Forget(repoPath, worktreePath string) {
+	if repoPath == "" || worktreePath == "" {
+		return
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	delete(cache, repoPath+"\x00"+worktreePath)
+}
+
+// sweepAge is how long an untouched entry survives. A backstop under Forget, for
+// the paths that never announce their own end -- a worktree removed by hand, a
+// session whose title changed.
+const sweepAge = time.Hour
+
+// sweepLocked drops entries nothing has asked about in sweepAge. Called from
+// Get, which is the only thing that grows the map.
+func sweepLocked() {
+	for k, e := range cache {
+		if time.Since(e.status.FetchedAt) > sweepAge && !e.fetching {
+			delete(cache, k)
+		}
+	}
 }
 
 // refresh resolves the worktree's current branch and performs one lookup.

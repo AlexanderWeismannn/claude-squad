@@ -166,6 +166,32 @@ func (p *PreviewPane) UpdateContent(instance *session.Instance) error {
 	return nil
 }
 
+// ApplyCapture sets the pane's content from a capture taken elsewhere.
+//
+// The preview tick captures off the event loop -- a tmux capture is a
+// subprocess, and doing one in Update ten times a second put blocking I/O in the
+// middle of the interface's own loop -- so the tail of UpdateContent lives here,
+// where the content arrives as an argument rather than being fetched.
+func (p *PreviewPane) ApplyCapture(instance *session.Instance, content string) {
+	if instance == nil {
+		p.setFallbackState("No agents running yet. Spin up a new instance with 'n' to get started!")
+		return
+	}
+	if instance != p.previewed {
+		p.previewed = instance
+		p.exitScrolling()
+	}
+	// The viewport owns the content in scroll mode; see UpdateContent.
+	if p.isScrolling {
+		return
+	}
+	if len(content) == 0 && !instance.Started() {
+		p.setFallbackState(newInstanceHint())
+		return
+	}
+	p.previewState = previewState{fallback: false, text: content}
+}
+
 // enterScrolling captures the instance's full scrollback into the viewport and
 // switches the pane into scroll mode, positioned at the bottom where the live
 // preview left off.

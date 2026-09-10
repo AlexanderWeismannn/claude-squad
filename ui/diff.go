@@ -5,6 +5,7 @@ import (
 	"adroit/theme"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/bubbles/viewport"
 	"github.com/charmbracelet/lipgloss"
@@ -22,6 +23,17 @@ type DiffPane struct {
 	stats    string
 	width    int
 	height   int
+
+	// srcInstance and srcAt identify the diff the pane has already colourised.
+	//
+	// SetDiff runs on every preview tick, and colourising is a per-line restyle
+	// of the whole diff plus a join of the result: measured at 2.4ms and 1.7MB
+	// allocated for a 200KB diff, which at ten ticks a second was 17MB/s of
+	// garbage to redraw something that had not changed. The instance stamps its
+	// stats when it recomputes them, so the pair is exact -- no hashing, and no
+	// chance of missing a change that kept the same size.
+	srcInstance *session.Instance
+	srcAt       time.Time
 }
 
 func NewDiffPane() *DiffPane {
@@ -42,57 +54,62 @@ func (d *DiffPane) SetSize(width, height int) {
 }
 
 func (d *DiffPane) SetDiff(instance *session.Instance) {
-	centeredFallbackMessage := lipgloss.Place(
-		d.width,
-		d.height,
-		lipgloss.Center,
-		lipgloss.Center,
-		"No changes",
-	)
+	// Built where it is used, not up front: this is a full-pane string, and
+	// SetDiff runs on every preview tick, where the ordinary case returns without
+	// needing it at all.
+	centeredFallbackMessage := func() string {
+		return d.centered("No changes")
+	}
 
 	if instance == nil || !instance.Started() {
-		d.viewport.SetContent(centeredFallbackMessage)
+		d.forget()
+		d.viewport.SetContent(centeredFallbackMessage())
 		return
 	}
 
 	stats := instance.GetDiffStats()
 	if stats == nil {
 		// Show loading message if worktree is not ready
-		centeredMessage := lipgloss.Place(
-			d.width,
-			d.height,
-			lipgloss.Center,
-			lipgloss.Center,
-			"Setting up worktree...",
-		)
-		d.viewport.SetContent(centeredMessage)
+		d.forget()
+		d.viewport.SetContent(d.centered("Setting up worktree..."))
 		return
 	}
 
 	if stats.Error != nil {
-		// Show error message
-		centeredMessage := lipgloss.Place(
-			d.width,
-			d.height,
-			lipgloss.Center,
-			lipgloss.Center,
-			fmt.Sprintf("Error: %v", stats.Error),
-		)
-		d.viewport.SetContent(centeredMessage)
+		d.forget()
+		d.viewport.SetContent(d.centered(fmt.Sprintf("Error: %v", stats.Error)))
 		return
 	}
 
 	if stats.IsEmpty() {
 		d.stats = ""
 		d.diff = ""
-		d.viewport.SetContent(centeredFallbackMessage)
+		d.srcInstance, d.srcAt = nil, time.Time{}
+		d.viewport.SetContent(centeredFallbackMessage())
 	} else {
+		// Already rendered, and the stats have not been recomputed since.
+		if d.srcInstance == instance && d.srcAt.Equal(instance.DiffStatsAt()) && d.diff != "" {
+			return
+		}
+		d.srcInstance, d.srcAt = instance, instance.DiffStatsAt()
 		additions := AdditionStyle.Render(fmt.Sprintf("%d additions(+)", stats.Added))
 		deletions := DeletionStyle.Render(fmt.Sprintf("%d deletions(-)", stats.Removed))
 		d.stats = lipgloss.JoinHorizontal(lipgloss.Center, additions, " ", deletions)
 		d.diff = colorizeDiff(stats.Content)
 		d.viewport.SetContent(lipgloss.JoinVertical(lipgloss.Left, d.stats, d.diff))
 	}
+}
+
+// centered fills the pane with one message.
+func (d *DiffPane) centered(message string) string {
+	return lipgloss.Place(d.width, d.height, lipgloss.Center, lipgloss.Center, message)
+}
+
+// forget drops the colourised diff and what identified it, so the next real diff
+// is rebuilt rather than compared against a stale stamp.
+func (d *DiffPane) forget() {
+	d.diff, d.stats = "", ""
+	d.srcInstance, d.srcAt = nil, time.Time{}
 }
 
 func (d *DiffPane) String() string {

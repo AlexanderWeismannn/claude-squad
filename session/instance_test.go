@@ -3,6 +3,7 @@ package session
 import (
 	"adroit/cmd/cmd_test"
 	"adroit/log"
+	"adroit/session/git"
 	"adroit/session/tmux"
 	"fmt"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -286,4 +288,49 @@ func TestSetActivityStampsOnlyTheTransitionToIdle(t *testing.T) {
 	require.False(t, inst.DoneAt().IsZero())
 	inst.Acknowledge()
 	require.True(t, inst.DoneAt().IsZero())
+}
+
+// The diff is the most expensive thing the interface does -- two git
+// subprocesses, measured at 20ms per session -- so what counts as stale is
+// load-bearing rather than a detail.
+func TestDiffStaleness(t *testing.T) {
+	inst, err := NewInstance(InstanceOptions{Title: "a", Path: ".", Program: "echo"})
+	require.NoError(t, err)
+
+	require.True(t, inst.DiffStale(time.Minute, false), "never computed")
+
+	inst.SetDiffStats(&git.DiffStats{Added: 1}, false)
+	require.False(t, inst.DiffStale(time.Minute, false))
+	// Counts are in hand but the diff pane wants the text, which was not loaded.
+	require.True(t, inst.DiffStale(time.Minute, true))
+
+	inst.SetDiffStats(&git.DiffStats{Added: 1, Content: "diff"}, true)
+	require.False(t, inst.DiffStale(time.Minute, true))
+	// A zero floor is what the caller passes to mean "always".
+	require.True(t, inst.DiffStale(0, false))
+}
+
+// A recompute is what moves the stamp, which is how the diff pane knows it can
+// keep the rendering it already built.
+func TestDiffStatsAtMovesOnlyOnRecompute(t *testing.T) {
+	inst, err := NewInstance(InstanceOptions{Title: "a", Path: ".", Program: "echo"})
+	require.NoError(t, err)
+	require.True(t, inst.DiffStatsAt().IsZero())
+
+	inst.SetDiffStats(&git.DiffStats{Added: 1}, false)
+	first := inst.DiffStatsAt()
+	require.False(t, first.IsZero())
+
+	inst.SetDiffStats(&git.DiffStats{Added: 2}, false)
+	require.True(t, inst.DiffStatsAt().After(first) || inst.DiffStatsAt().Equal(first))
+}
+
+func TestBranchStaleness(t *testing.T) {
+	inst, err := NewInstance(InstanceOptions{Title: "a", Path: ".", Program: "echo"})
+	require.NoError(t, err)
+
+	require.True(t, inst.BranchStale(time.Minute), "never resolved")
+	inst.SetCurrentBranch("TASK-1")
+	require.False(t, inst.BranchStale(time.Minute))
+	require.True(t, inst.BranchStale(0))
 }

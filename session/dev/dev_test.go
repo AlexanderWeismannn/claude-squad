@@ -10,9 +10,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"adroit/config"
 	"adroit/log"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestMain(m *testing.M) {
@@ -324,4 +327,82 @@ func isolateSession(t *testing.T) {
 		return r
 	}, t.Name()), os.Getpid())
 	t.Cleanup(func() { SessionName = previous })
+}
+
+// Both own_cwd checks in a poll ask the same system-wide question, and a
+// listener's pid does not change while it holds the port. Without the cache each
+// check spawned its own `ss` -- two per poll, twice a second -- to parse the
+// same table twice.
+func TestListenersCachesTheListing(t *testing.T) {
+	ssOnce.Do(func() {
+		path, err := exec.LookPath("ss")
+		if err != nil {
+			t.Skip("ss not on PATH")
+		}
+		ssPath = path
+	})
+	if ssMissing {
+		t.Skip("ss not on PATH")
+	}
+	t.Cleanup(func() {
+		lsnMu.Lock()
+		lsnTable, lsnAt = "", time.Time{}
+		lsnMu.Unlock()
+	})
+
+	first, err := listeners(true)
+	require.NoError(t, err)
+	require.NotEmpty(t, first)
+	at := lsnAt
+
+	_, err = listeners(false)
+	require.NoError(t, err)
+	require.Equal(t, at, lsnAt, "a second read inside the TTL must not re-run ss")
+
+	_, err = listeners(true)
+	require.NoError(t, err)
+	require.True(t, lsnAt.After(at), "a forced read refreshes")
+}
+
+// A port that answers a dial but is missing from the listing means the listing
+// is stale -- a server that has only just bound it -- and reporting "owner not
+// resolved" for two seconds would flag a healthy stack as pending.
+func TestPortOwnerCwdRefreshesAStaleListing(t *testing.T) {
+	ssOnce.Do(func() {
+		path, err := exec.LookPath("ss")
+		if err != nil {
+			t.Skip("ss not on PATH")
+		}
+		ssPath = path
+	})
+	if ssMissing {
+		t.Skip("ss not on PATH")
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer func() { _ = ln.Close() }()
+
+	// Prime the cache with a listing taken before the port existed.
+	lsnMu.Lock()
+	lsnTable, lsnAt = "nothing here\n", time.Now()
+	lsnMu.Unlock()
+	t.Cleanup(func() {
+		lsnMu.Lock()
+		lsnTable, lsnAt = "", time.Time{}
+		lsnMu.Unlock()
+	})
+
+	owner, err := portOwnerCwd(ln.Addr().String())
+	require.NoError(t, err)
+	want, err := os.Getwd()
+	require.NoError(t, err)
+	require.Equal(t, want, owner)
+}
+
+// Readiness is urgent while the stack comes up and a heartbeat afterwards. The
+// steady cadence is what keeps four probes -- two of them HTTP requests against
+// the user's own dev server -- off a twice-a-second clock forever.
+func TestSteadyIntervalIsSlowerThanTheTick(t *testing.T) {
+	require.Greater(t, steadyInterval, 500*time.Millisecond)
 }

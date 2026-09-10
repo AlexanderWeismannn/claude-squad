@@ -397,8 +397,10 @@ func (t *TmuxSession) PollPane() PaneState {
 		state.Working, state.BackgroundShells = claudePaneProbe(content)
 	}
 
-	if !bytes.Equal(t.monitor.hash(content), t.monitor.prevOutputHash) {
-		t.monitor.prevOutputHash = t.monitor.hash(content)
+	// Hashed once, not once per comparison: the capture is tens of kilobytes and
+	// this runs per session per tick.
+	if h := t.monitor.hash(content); !bytes.Equal(h, t.monitor.prevOutputHash) {
+		t.monitor.prevOutputHash = h
 		state.Updated = true
 	}
 

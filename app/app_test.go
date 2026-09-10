@@ -5,6 +5,7 @@ import (
 	"adroit/log"
 	"adroit/session"
 	"adroit/session/dev"
+	"adroit/session/git"
 	"adroit/theme"
 	"adroit/ui"
 	"adroit/ui/overlay"
@@ -922,4 +923,95 @@ func TestReapingNeverTouchesAnAgentSession(t *testing.T) {
 	fake := &fakeTmuxExec{sessions: []string{"adroit_TASK-5719-gone", "adroit_dev", "main"}}
 	reapOrphanedTerminalsWith(fake, nil)
 	require.Empty(t, fake.killed)
+}
+
+// The tick's whole cost is what it decides to spend here, so the plan is worth
+// asserting directly: the expensive half of a tick is two git subprocesses per
+// session, and every one of them is spent because this said so.
+func TestPlanMetadataSpendsNothingOnAFreshDiff(t *testing.T) {
+	h := newDevStackHome(t, dev.New(nil), &fakeAppState{})
+	inst, err := session.NewInstance(session.InstanceOptions{Title: "a", Path: ".", Program: "echo"})
+	require.NoError(t, err)
+	h.list.AddInstance(inst)
+
+	// Nothing computed yet: the first tick must do the work.
+	plans := h.planMetadata([]*session.Instance{inst})
+	require.Len(t, plans, 1)
+	require.True(t, plans[0].diffDue, "a session with no diff yet has to be computed")
+	require.True(t, plans[0].branchDue)
+
+	// Having just computed it, the next tick has nothing to do -- the pane-changed
+	// gate at the call site is what will ask for the next one.
+	inst.SetDiffStats(&git.DiffStats{Added: 3}, false)
+	inst.SetCurrentBranch("TASK-1")
+	plans = h.planMetadata([]*session.Instance{inst})
+	require.False(t, plans[0].diffDue)
+	require.False(t, plans[0].branchDue)
+}
+
+// The full diff text is only ever rendered by the diff pane. Loading it for the
+// selected session on every tick regardless of which tab was open meant a whole
+// diff read into memory twice a second to be thrown away.
+func TestPlanMetadataWantsDiffContentOnlyForTheDiffTab(t *testing.T) {
+	h := newDevStackHome(t, dev.New(nil), &fakeAppState{})
+	inst, err := session.NewInstance(session.InstanceOptions{Title: "a", Path: ".", Program: "echo"})
+	require.NoError(t, err)
+	h.list.AddInstance(inst)
+	h.list.SetSelectedInstance(0)
+	inst.SetDiffStats(&git.DiffStats{Added: 3}, false)
+
+	require.False(t, h.planMetadata([]*session.Instance{inst})[0].wantContent,
+		"the preview tab needs counts, not content")
+
+	h.tabbedWindow.Toggle() // preview -> diff
+	require.True(t, h.tabbedWindow.IsInDiffTab())
+	plan := h.planMetadata([]*session.Instance{inst})[0]
+	require.True(t, plan.wantContent)
+	require.True(t, plan.diffDue, "content is wanted and what we have has none, so it is stale")
+}
+
+// An unselected row's line count is decoration on a line that is mostly branch
+// name; the row being read gets the tighter floor.
+func TestPlanMetadataGivesTheSelectedRowTheTighterFloor(t *testing.T) {
+	h := newDevStackHome(t, dev.New(nil), &fakeAppState{})
+	var insts []*session.Instance
+	for _, title := range []string{"a", "b"} {
+		inst, err := session.NewInstance(session.InstanceOptions{Title: title, Path: ".", Program: "echo"})
+		require.NoError(t, err)
+		inst.SetDiffStats(&git.DiffStats{Added: 1}, false)
+		h.list.AddInstance(inst)
+		insts = append(insts, inst)
+	}
+	h.list.SetSelectedInstance(0)
+
+	require.Less(t, diffMaxAgeSelected, diffMaxAgeOther)
+	// Both are fresh, so neither is due; the floors themselves are what differ,
+	// and DiffStale is where they are applied.
+	require.False(t, insts[0].DiffStale(diffMaxAgeSelected, false))
+	require.True(t, insts[0].DiffStale(0, false), "any age at all exceeds a zero floor")
+}
+
+// The animation used to re-tick forever, so an interface with nothing moving in
+// it still re-rendered twelve times a second for the life of the process.
+func TestSpinnerNeededOnlyWhileSomethingAnimates(t *testing.T) {
+	h := newDevStackHome(t, dev.New(nil), &fakeAppState{})
+	inst, err := session.NewInstance(session.InstanceOptions{Title: "a", Path: ".", Program: "echo"})
+	require.NoError(t, err)
+	h.list.AddInstance(inst)
+
+	inst.SetStatus(session.Ready)
+	inst.SetActivity(session.ActivityIdle, 0)
+	require.False(t, h.spinnerNeeded(), "an idle list animates nothing")
+
+	inst.SetActivity(session.ActivityWorking, 0)
+	require.True(t, h.spinnerNeeded())
+
+	inst.SetActivity(session.ActivityIdle, 1)
+	require.False(t, h.spinnerNeeded())
+	inst.SetActivity(session.ActivityShell, 1)
+	require.True(t, h.spinnerNeeded(), "a background shell still spins")
+
+	inst.SetActivity(session.ActivityIdle, 0)
+	inst.SetStatus(session.Loading)
+	require.True(t, h.spinnerNeeded(), "a session being rebuilt spins")
 }

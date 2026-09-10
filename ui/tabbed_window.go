@@ -179,6 +179,16 @@ func (w *TabbedWindow) UpdatePreview(instance *session.Instance) error {
 	return w.preview.UpdateContent(instance)
 }
 
+// ApplyPreviewCapture hands the preview pane a capture taken off the event loop.
+// A no-op unless the preview tab is showing, which is the only state the tick
+// captures in.
+func (w *TabbedWindow) ApplyPreviewCapture(instance *session.Instance, content string) {
+	if w.activeTab != PreviewTab {
+		return
+	}
+	w.preview.ApplyCapture(instance, content)
+}
+
 func (w *TabbedWindow) UpdateDiff(instance *session.Instance) {
 	if w.activeTab != DiffTab {
 		return

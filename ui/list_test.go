@@ -310,7 +310,7 @@ func TestRenderSelectedRowHasNoUnstyledGaps(t *testing.T) {
 		{State: ci.StateSuccess, PRNumber: 4420},
 	} {
 		r, inst := newTestRenderer(t, 80, "task-5636-vis-6", status)
-		inst.SetDiffStats(&git.DiffStats{Added: 9997, Removed: 192})
+		inst.SetDiffStats(&git.DiffStats{Added: 9997, Removed: 192}, false)
 
 		line := branchLineOf(t, r.Render(inst, 1, true, false, false))
 		require.NotContains(t, line, "\x1b[0m ",
@@ -362,7 +362,7 @@ func TestSelectedRowMatchesUnselectedWidth(t *testing.T) {
 // "+2200,-12" reads as one token; they are two separate quantities.
 func TestDiffStatsAreSpaceSeparated(t *testing.T) {
 	r, inst := newTestRenderer(t, 80, "feature", ci.Status{})
-	inst.SetDiffStats(&git.DiffStats{Added: 2200, Removed: 12})
+	inst.SetDiffStats(&git.DiffStats{Added: 2200, Removed: 12}, false)
 
 	line := branchLineOf(t, r.Render(inst, 1, false, false, false))
 	require.Contains(t, line, "+2200 -12")
@@ -878,7 +878,7 @@ func TestTheBranchGlyphGoesWithItsName(t *testing.T) {
 		inst, err := session.NewInstance(session.InstanceOptions{Title: title, Path: ".", Program: "echo"})
 		require.NoError(t, err)
 		inst.Branch = branch
-		inst.SetDiffStats(&git.DiffStats{Added: 6500, Removed: 193})
+		inst.SetDiffStats(&git.DiffStats{Added: 6500, Removed: 193}, false)
 
 		sp := spinner.New()
 		r := &InstanceRenderer{spinner: &sp}

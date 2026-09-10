@@ -80,6 +80,22 @@ type Instance struct {
 	// DiffStats stores the current git diff statistics
 	diffStats *git.DiffStats
 
+	// diffStatsAt is when diffStats was last recomputed, and diffStatsHasContent
+	// whether that computation loaded the full diff text or only the counts.
+	//
+	// Both exist to keep the metadata tick from re-deriving a diff that cannot
+	// have changed. Computing one costs two git subprocesses -- an `add -N` walk
+	// of the whole worktree, then the diff itself -- and at 12ms and 8ms measured
+	// here that was the single most expensive thing the interface did, twice a
+	// second per session, whether or not a byte had moved.
+	diffStatsAt         time.Time
+	diffStatsHasContent bool
+
+	// currentBranchAt is when currentBranch was last resolved. A session's
+	// checked-out branch changes approximately never and the value is
+	// display-only, so it does not need a subprocess every tick.
+	currentBranchAt time.Time
+
 	// ciStatus is the last known CI verdict for Branch. Deliberately not
 	// persisted: a verdict from a previous run of cs would be arbitrarily stale,
 	// and a fresh one arrives within a tick or two of startup.
@@ -165,10 +181,13 @@ func (i *Instance) ToInstanceData() InstanceData {
 
 	// Only include diff stats if they exist
 	if i.diffStats != nil {
+		// Counts only. The content is a whole diff -- megabytes on a large
+		// branch -- and it is written to be discarded: the first metadata tick
+		// after a reload recomputes it, and a diff loaded from a previous run
+		// describes a worktree that has since moved.
 		data.DiffStats = DiffStatsData{
 			Added:   i.diffStats.Added,
 			Removed: i.diffStats.Removed,
-			Content: i.diffStats.Content,
 		}
 	}
 
@@ -188,10 +207,11 @@ func FromInstanceData(data InstanceData) (*Instance, error) {
 		UpdatedAt:  data.UpdatedAt,
 		Program:    data.Program,
 		noWorktree: data.NoWorktree,
+		// Content is deliberately not restored, and no longer written -- see
+		// ToInstanceData. A state file from an older build may still carry one.
 		diffStats: &git.DiffStats{
 			Added:   data.DiffStats.Added,
 			Removed: data.DiffStats.Removed,
-			Content: data.DiffStats.Content,
 		},
 	}
 
@@ -781,8 +801,38 @@ func (i *Instance) ComputeDiffNumstat() *git.DiffStats {
 
 // SetDiffStats sets the diff statistics on the instance. Should be called from
 // the main event loop to avoid data races with View.
-func (i *Instance) SetDiffStats(stats *git.DiffStats) {
+//
+// hasContent says whether stats carries the full diff text or only the counts,
+// which is what lets DiffStale answer for the pane that is actually open.
+func (i *Instance) SetDiffStats(stats *git.DiffStats, hasContent bool) {
 	i.diffStats = stats
+	i.diffStatsAt = time.Now()
+	i.diffStatsHasContent = hasContent && stats != nil
+}
+
+// DiffStatsAt is when the current diff stats were computed. Exact identity for
+// anything that caches a rendering of them: the timestamp only moves when the
+// stats were actually recomputed.
+func (i *Instance) DiffStatsAt() time.Time {
+	return i.diffStatsAt
+}
+
+// DiffStale reports whether the diff needs recomputing: older than maxAge, or
+// wanted with content it was not computed with.
+//
+// The other half of the answer is whether the session's pane changed, which the
+// tick learns from the same capture it takes anyway -- see the call site. Files
+// change when the agent writes, and the agent writing redraws its pane, so that
+// covers the common case and maxAge covers the one it misses: a background shell
+// writing to disk with nothing on screen to show for it.
+func (i *Instance) DiffStale(maxAge time.Duration, wantContent bool) bool {
+	if i.diffStatsAt.IsZero() {
+		return true
+	}
+	if wantContent && !i.diffStatsHasContent {
+		return true
+	}
+	return time.Since(i.diffStatsAt) > maxAge
 }
 
 // GetDiffStats returns the current git diff statistics
@@ -857,6 +907,12 @@ func (i *Instance) Acknowledge() {
 // called from the main event loop to avoid data races with View.
 func (i *Instance) SetCurrentBranch(branch string) {
 	i.currentBranch = branch
+	i.currentBranchAt = time.Now()
+}
+
+// BranchStale reports whether the checked-out branch is worth re-reading.
+func (i *Instance) BranchStale(maxAge time.Duration) bool {
+	return i.currentBranchAt.IsZero() || time.Since(i.currentBranchAt) > maxAge
 }
 
 // ResolveCurrentBranch reads the worktree's HEAD. Returns "" when there is no

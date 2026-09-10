@@ -68,7 +68,26 @@ type Stack struct {
 	// starting suppresses polling while Start is tearing down and bringing up,
 	// where a lamp reading is either stale or about to be.
 	starting bool
+	// polling guards against a second poll starting while the first is still in
+	// flight. Poll runs detached from the caller's goroutine, and a probe can
+	// take up to probeTimeout, so without this a slow check would accumulate one
+	// overlapping poll per tick.
+	polling bool
+	// polledAt is when the last poll finished, which paces the steady state --
+	// see steadyInterval.
+	polledAt time.Time
 }
+
+// steadyInterval is how often a stack whose lamps are all up is re-probed.
+//
+// Readiness is urgent exactly once, while the stack comes up: that is what the
+// lamps are watched for, and there it polls on every tick. Once everything is
+// green the probes are a heartbeat, and running four of them twice a second
+// forever -- two of which are HTTP requests against the user's own dev server,
+// landing in its access log -- buys nothing but load. The cost of the slower
+// cadence is that a server that dies is shown as down within this interval
+// rather than within half a second.
+const steadyInterval = 5 * time.Second
 
 // New builds the stack manager. cfg may be nil, which disables the feature.
 func New(cfg *config.DevConfig) *Stack {
@@ -364,24 +383,55 @@ func (s *Stack) ensureServices(worktree string) error {
 }
 
 // Poll refreshes the lamps and opens the configured URL the first time they are
-// all up. Cheap enough to run on the UI's metadata tick.
+// all up.
+//
+// Must not be called on a goroutine anything waits for. Every probe is a network
+// operation bounded by probeTimeout, so a firewalled port or a hung server makes
+// this take seconds; on the metadata tick that stalled the diff and status
+// updates of every session behind it. It writes its results into the stack under
+// the mutex and the interface reads them on its next render, so the caller has
+// nothing to wait for -- see the go statement at its call site.
 func (s *Stack) Poll() {
 	if !s.Configured() {
 		return
 	}
 
 	s.mu.Lock()
-	if s.starting || s.tmux == nil {
+	if s.starting || s.tmux == nil || s.polling {
 		s.mu.Unlock()
 		return
 	}
+	// All lamps up is the steady state, and it is re-probed on a slower clock.
+	// Anything else -- coming up, one check down, nothing polled yet -- keeps the
+	// caller's cadence, which is where watching the lamps is the point.
+	if Up(s.lamps) && time.Since(s.polledAt) < steadyInterval {
+		s.mu.Unlock()
+		return
+	}
+	s.polling = true
 	worktree, checks := s.worktree, s.cfg.Checks
 	s.mu.Unlock()
 
-	lamps := make([]Lamp, 0, len(checks))
-	for _, c := range checks {
-		lamps = append(lamps, probe(c, worktree))
+	defer func() {
+		s.mu.Lock()
+		s.polling = false
+		s.polledAt = time.Now()
+		s.mu.Unlock()
+	}()
+
+	// Probed together rather than in sequence: they are independent, and in
+	// sequence the worst case is the sum of every timeout instead of the longest
+	// one -- four checks that all time out took six seconds to report.
+	lamps := make([]Lamp, len(checks))
+	var wg sync.WaitGroup
+	for i, c := range checks {
+		wg.Add(1)
+		go func(i int, c config.DevCheck) {
+			defer wg.Done()
+			lamps[i] = probe(c, worktree)
+		}(i, c)
 	}
+	wg.Wait()
 	ready := Up(lamps)
 
 	// Past the budget, "still waiting" stops being true and starts being a claim

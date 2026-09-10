@@ -44,9 +44,11 @@ type GitWorktreeData struct {
 
 // DiffStatsData represents the serializable data of a DiffStats
 type DiffStatsData struct {
-	Added   int    `json:"added"`
-	Removed int    `json:"removed"`
-	Content string `json:"content"`
+	Added   int `json:"added"`
+	Removed int `json:"removed"`
+	// Content is legacy: it is no longer written and no longer read back. Kept so
+	// a state file written by an older build still unmarshals cleanly.
+	Content string `json:"content,omitempty"`
 }
 
 // Storage handles saving and loading instances using the state interface
