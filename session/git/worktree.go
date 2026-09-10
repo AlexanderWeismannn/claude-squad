@@ -5,6 +5,7 @@ import (
 	"adroit/log"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -46,6 +47,33 @@ func NewGitWorktreeFromStorage(repoPath string, worktreePath string, sessionName
 }
 
 // resolveWorktreePaths resolves the repo root and generates a unique worktree path for the given branch name.
+// PreviewBranchName is the branch a session of this name would be created on.
+//
+// Exported so the interface can show it while the name is still being typed:
+// the branch is derived from the name by rules -- a prefix, a sanitiser, a case
+// policy -- that are invisible until the branch already exists, which is how
+// "TASK-5635-UI" quietly became "TASK-TASK-5635-UI".
+func PreviewBranchName(prefix string, preserveCase bool, sessionName string) string {
+	if sessionName == "" {
+		return ""
+	}
+	return sanitizeBranchName(applyBranchPrefix(prefix, sessionName), preserveCase)
+}
+
+// applyBranchPrefix prefixes a session name, unless it already carries it.
+//
+// Naming a session after the ticket is the obvious thing to do, and with a
+// prefix configured that produced "TASK-TASK-5635-UI" -- a branch nobody meant,
+// which then names the worktree directory and every push. Matched without regard
+// to case, since a prefix typed either way means the same thing; the name itself
+// keeps whatever case it was given.
+func applyBranchPrefix(prefix, sessionName string) string {
+	if prefix == "" || strings.HasPrefix(strings.ToLower(sessionName), strings.ToLower(prefix)) {
+		return sessionName
+	}
+	return prefix + sessionName
+}
+
 func resolveWorktreePaths(repoPath string, branchName string, preserveCase bool) (resolvedRepo string, worktreePath string, err error) {
 	absPath, err := filepath.Abs(repoPath)
 	if err != nil {
@@ -72,7 +100,7 @@ func resolveWorktreePaths(repoPath string, branchName string, preserveCase bool)
 // NewGitWorktree creates a new GitWorktree instance
 func NewGitWorktree(repoPath string, sessionName string) (tree *GitWorktree, branchname string, err error) {
 	cfg := config.LoadConfig()
-	branchName := fmt.Sprintf("%s%s", cfg.BranchPrefix, sessionName)
+	branchName := applyBranchPrefix(cfg.BranchPrefix, sessionName)
 	// Sanitize the final branch name to handle invalid characters from any source
 	// (e.g., backslashes from Windows domain usernames like DOMAIN\user)
 	branchName = sanitizeBranchName(branchName, cfg.PreserveBranchCase)

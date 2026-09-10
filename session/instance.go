@@ -29,6 +29,28 @@ const (
 	Paused
 )
 
+// Activity is what a session's agent is doing right now, which is a different
+// question from Status: Status is about the session's own lifecycle -- started,
+// parked, being rebuilt -- and survives a restart, while Activity describes this
+// moment and does not.
+//
+// It exists because the pane-content hash cannot answer the question. The hash
+// says "these two captures differ", and reads a still pane as a finished one,
+// which is wrong in exactly the case that matters.
+type Activity int
+
+const (
+	// ActivityIdle is the agent having ended its turn with nothing of its own
+	// outstanding: the session is waiting on you.
+	ActivityIdle Activity = iota
+	// ActivityWorking is the agent mid-turn.
+	ActivityWorking
+	// ActivityShell is the agent having ended its turn but left a background
+	// shell running, so it will wake up and carry on by itself. It looks finished
+	// and is not, which is the whole reason this type is here.
+	ActivityShell
+)
+
 // Instance is a running instance of claude code.
 type Instance struct {
 	// Title is the title of the instance.
@@ -61,6 +83,22 @@ type Instance struct {
 	// persisted: a verdict from a previous run of cs would be arbitrarily stale,
 	// and a fresh one arrives within a tick or two of startup.
 	ciStatus ci.Status
+
+	// activity is what this session's agent is doing, read off its own interface
+	// rather than inferred from whether the pane changed. Not persisted, for the
+	// reason given on Activity: a recorded value would describe a session that is
+	// no longer running.
+	activity Activity
+
+	// backgroundShells is how many shells the agent has left running behind it.
+	backgroundShells int
+
+	// doneAt is when this session last went idle. The list marks a row that just
+	// finished, which needs the moment of the transition and not merely the fact
+	// of being idle -- a column of green dots cannot tell you which one changed
+	// while you were reading another pane. Zero while anything is still running,
+	// and once the finish has been acknowledged.
+	doneAt time.Time
 
 	// currentBranch is the branch the worktree actually has checked out, which is
 	// not always Branch: renaming a branch, or checking out another one, from
@@ -395,11 +433,13 @@ func (i *Instance) Preview() (string, error) {
 	return i.tmuxSession.CapturePaneContent()
 }
 
-func (i *Instance) HasUpdated() (updated bool, hasPrompt bool) {
-	if !i.started {
-		return false, false
+// PollPane captures this session's pane once and reports everything the capture
+// says. A session with no pane -- unstarted, or parked -- reports nothing.
+func (i *Instance) PollPane() tmux.PaneState {
+	if !i.started || i.Status == Paused {
+		return tmux.PaneState{}
 	}
-	return i.tmuxSession.HasUpdated()
+	return i.tmuxSession.PollPane()
 }
 
 // CheckAndHandleTrustPrompt checks for and dismisses the trust prompt for supported programs.
@@ -461,6 +501,19 @@ func (i *Instance) GetWorktreePath() string {
 		return ""
 	}
 	return i.gitWorktree.GetWorktreePath()
+}
+
+// DevDir is the directory a development stack should run in for this session.
+//
+// A worktree-less session has no worktree but is still somewhere runnable: it
+// works in the repository itself, which is exactly where its stack belongs.
+// Returning "" for it would make the one session guaranteed to have a checked
+// out, provisioned tree the only one that cannot run anything.
+func (i *Instance) DevDir() string {
+	if i.noWorktree {
+		return i.Path
+	}
+	return i.GetWorktreePath()
 }
 
 func (i *Instance) Started() bool {
@@ -587,8 +640,31 @@ func (i *Instance) Resume() error {
 	if i.Status != Paused {
 		return fmt.Errorf("can only resume paused instances")
 	}
+	// A worktree-less session is never paused by the user -- Pause refuses it. It
+	// reaches Paused only when Start could not restore its tmux session (a reboot,
+	// a crash, `tmux kill-server`), so resuming it is exactly one thing: put a
+	// session back in the repository. There is no worktree to validate, recreate
+	// or check out, and no branch to guard, so none of the work below applies --
+	// and refusing here left the row permanently dead, attachable only after a
+	// kill and a re-create.
 	if i.noWorktree {
-		return fmt.Errorf("session %q runs in the repository itself and cannot be paused or resumed", i.Title)
+		// Prefer the existing session if one is somehow there: Start refuses a
+		// duplicate name, so reattaching is both correct and the only thing that
+		// can work.
+		if i.tmuxSession.DoesSessionExist() {
+			if err := i.tmuxSession.Restore(); err != nil {
+				log.ErrorLog.Print(err)
+				return fmt.Errorf("failed to restore existing session: %w", err)
+			}
+			i.SetStatus(Running)
+			return nil
+		}
+		if err := i.tmuxSession.Start(i.Path); err != nil {
+			log.ErrorLog.Print(err)
+			return fmt.Errorf("failed to start new session: %w", err)
+		}
+		i.SetStatus(Running)
+		return nil
 	}
 
 	// Check if branch is checked out
@@ -717,6 +793,46 @@ func (i *Instance) SetCIStatus(status ci.Status) {
 // GetCIStatus returns the last known CI verdict for this instance's branch.
 func (i *Instance) GetCIStatus() ci.Status {
 	return i.ciStatus
+}
+
+// SetActivity records what the agent is doing, and notes the moment it stops.
+//
+// The transition is the load-bearing half. A session goes idle once per turn, and
+// stamping when that happened is what lets the list say "this just finished"
+// rather than only "this is idle".
+func (i *Instance) SetActivity(activity Activity, backgroundShells int) {
+	switch {
+	case activity == ActivityIdle && i.activity != ActivityIdle:
+		i.doneAt = time.Now()
+	case activity != ActivityIdle:
+		// Busy again, so any earlier finish is stale: a session that went idle and
+		// was then given more work must not still be announcing the first turn.
+		i.doneAt = time.Time{}
+	}
+	i.activity = activity
+	i.backgroundShells = backgroundShells
+}
+
+// GetActivity returns the last known agent activity for this session.
+func (i *Instance) GetActivity() Activity {
+	return i.activity
+}
+
+// GetBackgroundShells returns how many shells the agent has left running.
+func (i *Instance) GetBackgroundShells() int {
+	return i.backgroundShells
+}
+
+// DoneAt is when this session last went idle, or the zero time if it is busy or
+// the finish has already been acknowledged.
+func (i *Instance) DoneAt() time.Time {
+	return i.doneAt
+}
+
+// Acknowledge clears the just-finished mark: the cursor has moved onto the row,
+// or you have attached to it, so it has nothing left to announce.
+func (i *Instance) Acknowledge() {
+	i.doneAt = time.Time{}
 }
 
 // SetCurrentBranch records the branch the worktree has checked out. Should be

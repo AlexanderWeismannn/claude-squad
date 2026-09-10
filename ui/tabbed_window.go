@@ -2,7 +2,10 @@ package ui
 
 import (
 	"adroit/log"
+	"strings"
+
 	"adroit/session"
+	"adroit/session/dev"
 	"adroit/theme"
 	"github.com/charmbracelet/lipgloss"
 )
@@ -50,6 +53,7 @@ const (
 	PreviewTab int = iota
 	DiffTab
 	TerminalTab
+	RunTab
 )
 
 type Tab struct {
@@ -69,19 +73,66 @@ type TabbedWindow struct {
 	preview  *PreviewPane
 	diff     *DiffPane
 	terminal *TerminalPane
+	run      *RunPane
 	instance *session.Instance
+
+	// devStackTitle is the session the development stack runs for, and
+	// devStackState its collapsed verdict. Pushed in on the app's metadata tick
+	// rather than read from the stack here: Snapshot asks tmux whether its
+	// session exists, which forks a process, and this renders every frame.
+	devStackTitle string
+	devStackState dev.LampState
 }
 
-func NewTabbedWindow(preview *PreviewPane, diff *DiffPane, terminal *TerminalPane) *TabbedWindow {
+// SetDevStack records which session the development stack is running for, and
+// how it is doing, so the Run tab can say so from whichever tab you are on.
+func (w *TabbedWindow) SetDevStack(title string, state dev.LampState) {
+	w.devStackTitle, w.devStackState = title, state
+}
+
+// runTabLabel decorates the Run tab with the stack's state.
+//
+// On the tab rather than only in the list, because the question -- is the stack
+// running, and is it running for THIS session -- is one you ask from whichever
+// tab you happen to be on, and the list badge only marks the row that owns it.
+func (w *TabbedWindow) runTabLabel(width int) string {
+	const base = "Run"
+	if w.devStackTitle == "" {
+		return base
+	}
+
+	glyph, style := devStackIcon, pausedStyle // running, but for another session
+	if w.instance != nil && w.instance.Title == w.devStackTitle {
+		switch w.devStackState {
+		case dev.LampUp:
+			glyph, style = lampUpGlyph, runUpStyle
+		case dev.LampDown:
+			glyph, style = lampDownGlyph, runDownStyle
+		default:
+			glyph, style = lampPendingGlyph, runPendingStyle
+		}
+	}
+
+	// A tab too narrow for the suffix would wrap it onto a second row and take
+	// the whole bar with it, so the label gives way rather than the layout.
+	if width < len(base)+2 {
+		return base
+	}
+	return base + " " + style.Render(glyph)
+}
+
+func NewTabbedWindow(preview *PreviewPane, diff *DiffPane, terminal *TerminalPane, runPane *RunPane) *TabbedWindow {
 	return &TabbedWindow{
 		tabs: []string{
 			"Preview",
 			"Diff",
 			"Terminal",
+			"Run",
 		},
 		preview:  preview,
 		diff:     diff,
 		terminal: terminal,
+		run:      runPane,
 	}
 }
 
@@ -109,6 +160,7 @@ func (w *TabbedWindow) SetSize(width, height int) {
 	w.preview.SetSize(contentWidth, contentHeight)
 	w.diff.SetSize(contentWidth, contentHeight)
 	w.terminal.SetSize(contentWidth, contentHeight)
+	w.run.SetSize(contentWidth, contentHeight)
 }
 
 func (w *TabbedWindow) GetPreviewSize() (width, height int) {
@@ -134,6 +186,24 @@ func (w *TabbedWindow) UpdateDiff(instance *session.Instance) {
 	w.diff.SetDiff(instance)
 }
 
+// UpdateRun updates the run pane content. Only updates when the run tab is active.
+func (w *TabbedWindow) UpdateRun(instance *session.Instance) error {
+	if w.activeTab != RunTab {
+		return nil
+	}
+	return w.run.UpdateContent(instance)
+}
+
+// SelectRunTab makes the run tab active.
+func (w *TabbedWindow) SelectRunTab() {
+	w.activeTab = RunTab
+}
+
+// IsInRunTab reports whether the run tab is currently active.
+func (w *TabbedWindow) IsInRunTab() bool {
+	return w.activeTab == RunTab
+}
+
 // UpdateTerminal updates the terminal pane content. Only updates when terminal tab is active.
 func (w *TabbedWindow) UpdateTerminal(instance *session.Instance) error {
 	if w.activeTab != TerminalTab {
@@ -157,6 +227,10 @@ func (w *TabbedWindow) ScrollUp() {
 		}
 	case DiffTab:
 		w.diff.ScrollUp()
+	case RunTab:
+		if err := w.run.ScrollUp(); err != nil {
+			log.InfoLog.Printf("tabbed window failed to scroll run pane up: %v", err)
+		}
 	case TerminalTab:
 		if err := w.terminal.ScrollUp(); err != nil {
 			log.InfoLog.Printf("tabbed window failed to scroll terminal up: %v", err)
@@ -173,6 +247,10 @@ func (w *TabbedWindow) ScrollDown() {
 		}
 	case DiffTab:
 		w.diff.ScrollDown()
+	case RunTab:
+		if err := w.run.ScrollDown(); err != nil {
+			log.InfoLog.Printf("tabbed window failed to scroll run pane down: %v", err)
+		}
 	case TerminalTab:
 		if err := w.terminal.ScrollDown(); err != nil {
 			log.InfoLog.Printf("tabbed window failed to scroll terminal down: %v", err)
@@ -198,6 +276,21 @@ func (w *TabbedWindow) IsInTerminalTab() bool {
 // GetActiveTab returns the currently active tab index
 func (w *TabbedWindow) GetActiveTab() int {
 	return w.activeTab
+}
+
+// AttachRun attaches to the dev stack's tmux session.
+func (w *TabbedWindow) AttachRun() (chan struct{}, error) {
+	return w.run.Attach()
+}
+
+// IsRunInScrollMode reports whether the run pane is in scroll mode.
+func (w *TabbedWindow) IsRunInScrollMode() bool {
+	return w.run.IsScrolling()
+}
+
+// ResetRunToNormalMode exits scroll mode on the run pane.
+func (w *TabbedWindow) ResetRunToNormalMode() {
+	w.run.ResetToNormalMode()
 }
 
 // AttachTerminal attaches to the terminal tmux session
@@ -267,6 +360,9 @@ func (w *TabbedWindow) String() string {
 		}
 		style = style.Border(border)
 		style = style.Width(width - style.GetHorizontalFrameSize())
+		if i == RunTab {
+			t = w.runTabLabel(width - style.GetHorizontalFrameSize())
+		}
 		renderedTabs = append(renderedTabs, style.Render(t))
 	}
 
@@ -279,11 +375,24 @@ func (w *TabbedWindow) String() string {
 		content = w.diff.String()
 	case TerminalTab:
 		content = w.terminal.String()
+	case RunTab:
+		content = w.run.String()
 	}
 	window := windowStyle.Render(
 		lipgloss.Place(
-			w.width, w.height-2-windowStyle.GetVerticalFrameSize()-tabHeight,
+			w.width, w.height-1-windowStyle.GetVerticalFrameSize()-tabHeight,
 			lipgloss.Left, lipgloss.Top, content))
 
-	return lipgloss.JoinVertical(lipgloss.Left, "\n", row, window)
+	// One blank row above the tabs, matching the single row the list leads with,
+	// so the two panes start level. A bare "\n" is two rows, not one.
+	composed := lipgloss.JoinVertical(lipgloss.Left, "", row, window)
+
+	// The window is a fixed-size pane, so it must occupy exactly the rows it was
+	// given. A pane whose content does not fit -- the splash in a short terminal
+	// is the one that does it -- would otherwise push the composed view past the
+	// bottom of the screen, and the whole thing scrolls by a row on every redraw.
+	if lines := strings.Split(composed, "\n"); w.height > 0 && len(lines) > w.height {
+		composed = strings.Join(lines[:w.height], "\n")
+	}
+	return composed
 }

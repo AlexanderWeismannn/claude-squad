@@ -23,6 +23,15 @@ func applyTerminalTheme() {
 	terminalFooterStyle = lipgloss.NewStyle().Foreground(theme.Color(theme.Muted))
 }
 
+// TerminalSessionName is the session name the Terminal tab runs a shell in.
+//
+// One definition, because a second one that drifted would leave the reaper at
+// startup unable to recognise the sessions this pane creates -- and they outlive
+// the process, so they would accumulate silently and forever.
+func TerminalSessionName(instanceTitle string) string {
+	return "term_" + instanceTitle
+}
+
 // terminalSession holds a cached tmux session for a specific instance.
 type terminalSession struct {
 	tmuxSession  *tmux.TmuxSession
@@ -152,15 +161,14 @@ func (t *TerminalPane) ensureSessionLocked(instance *session.Instance) error {
 		shell = "/bin/sh"
 	}
 
-	termName := "term_" + instance.Title
-	ts := tmux.NewTmuxSession(termName, shell)
+	ts := tmux.NewTmuxSession(TerminalSessionName(instance.Title), shell)
 
 	// Check if session already exists (e.g. from a previous run)
 	if ts.DoesSessionExist() {
 		if err := ts.Restore(); err != nil {
 			// Session exists but can't restore, kill it and start fresh
 			_ = ts.Close()
-			ts = tmux.NewTmuxSession(termName, shell)
+			ts = tmux.NewTmuxSession(TerminalSessionName(instance.Title), shell)
 			if err := ts.Start(worktreePath); err != nil {
 				return fmt.Errorf("terminal pane: failed to start session: %w", err)
 			}
@@ -297,6 +305,15 @@ func (t *TerminalPane) String() string {
 			padding := height - len(lines)
 			lines = append(lines, make([]string, padding)...)
 		}
+	}
+
+	// Cut each line to the pane rather than letting it wrap. capture-pane -J
+	// undoes tmux's own wrapping, so one command's output can come back far
+	// wider than the pane; wrapped again here, N lines render as more than N
+	// rows and the pane overflows the box drawn around it. Full lines are still
+	// in the session itself, under shift-↑ or by attaching.
+	for i, line := range lines {
+		lines[i] = clip(line, width)
 	}
 
 	contentStr := strings.Join(lines, "\n")

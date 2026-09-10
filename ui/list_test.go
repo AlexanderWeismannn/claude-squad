@@ -3,12 +3,17 @@ package ui
 import (
 	"adroit/session"
 	"adroit/session/ci"
+	"adroit/session/dev"
 	"adroit/session/git"
 	"adroit/theme"
+	"fmt"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
+	"unicode/utf8"
 
 	"github.com/charmbracelet/bubbles/spinner"
 	"github.com/charmbracelet/lipgloss"
@@ -181,7 +186,7 @@ func TestRenderCIBadge(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			r, inst := newTestRenderer(t, 80, "feature", tt.status)
-			require.Contains(t, branchLineOf(t, r.Render(inst, 1, false, false)), tt.want)
+			require.Contains(t, branchLineOf(t, r.Render(inst, 1, false, false, false)), tt.want)
 		})
 	}
 }
@@ -235,7 +240,7 @@ func TestPRMarkerPrecedence(t *testing.T) {
 // of them may draw a badge, or the list would claim a verdict it does not have.
 func TestRenderNoBadgeWithoutAVerdict(t *testing.T) {
 	r, inst := newTestRenderer(t, 80, "feature", ci.Status{})
-	line := branchLineOf(t, r.Render(inst, 1, false, false))
+	line := branchLineOf(t, r.Render(inst, 1, false, false, false))
 
 	for _, icon := range []string{ciSuccessIcon, ciFailureIcon, ciPendingIcon, ciMergedIcon, ciClosedIcon, ciNoPRIcon} {
 		require.NotContains(t, line, icon)
@@ -271,11 +276,11 @@ func TestRenderCIBadgeDoesNotChangeLineWidth(t *testing.T) {
 
 	for _, width := range []int{20, 30, 40, 60, 80, 120} {
 		base, baseInst := newTestRenderer(t, width, longBranch, ci.Status{})
-		baseWidth := lipgloss.Width(branchLineOf(t, base.Render(baseInst, 1, false, false)))
+		baseWidth := lipgloss.Width(branchLineOf(t, base.Render(baseInst, 1, false, false, false)))
 
 		for _, status := range badged {
 			r, inst := newTestRenderer(t, width, longBranch, status)
-			line := branchLineOf(t, r.Render(inst, 1, false, false))
+			line := branchLineOf(t, r.Render(inst, 1, false, false, false))
 			require.Equal(t, baseWidth, lipgloss.Width(line),
 				"width %d, state %v: badge changed the line width", width, status.State)
 			// Anchored on the glyph and its separator; the separator used to be a
@@ -306,7 +311,7 @@ func TestRenderSelectedRowHasNoUnstyledGaps(t *testing.T) {
 		r, inst := newTestRenderer(t, 80, "task-5636-vis-6", status)
 		inst.SetDiffStats(&git.DiffStats{Added: 9997, Removed: 192})
 
-		line := branchLineOf(t, r.Render(inst, 1, true, false))
+		line := branchLineOf(t, r.Render(inst, 1, true, false, false))
 		require.NotContains(t, line, "\x1b[0m ",
 			"state %v: a style reset is followed by an unstyled space, which renders as a gap in the row highlight",
 			status.State)
@@ -320,7 +325,7 @@ func TestRenderShowsTheResolvedBranch(t *testing.T) {
 	r, inst := newTestRenderer(t, 80, "task-old-name", ci.Status{State: ci.StateSuccess, PRNumber: 4420})
 	inst.SetCurrentBranch("TASK-5636-Vis-6")
 
-	line := branchLineOf(t, r.Render(inst, 1, false, false))
+	line := branchLineOf(t, r.Render(inst, 1, false, false, false))
 	require.Contains(t, line, "TASK-5636-Vis-6")
 	require.NotContains(t, line, "task-old-name")
 }
@@ -344,8 +349,8 @@ func TestSelectedRowMatchesUnselectedWidth(t *testing.T) {
 		} {
 			r, inst := newTestRenderer(t, width, "TASK-5636-Vis-6", status)
 
-			for i, line := range strings.Split(r.Render(inst, 1, false, false), "\n") {
-				sel := strings.Split(r.Render(inst, 1, true, false), "\n")
+			for i, line := range strings.Split(r.Render(inst, 1, false, false, false), "\n") {
+				sel := strings.Split(r.Render(inst, 1, true, false, false), "\n")
 				require.Equal(t, lipgloss.Width(line), lipgloss.Width(sel[i]),
 					"width %d, state %v, line %d: selection changed the row width", width, status.State, i)
 			}
@@ -358,7 +363,7 @@ func TestDiffStatsAreSpaceSeparated(t *testing.T) {
 	r, inst := newTestRenderer(t, 80, "feature", ci.Status{})
 	inst.SetDiffStats(&git.DiffStats{Added: 2200, Removed: 12})
 
-	line := branchLineOf(t, r.Render(inst, 1, false, false))
+	line := branchLineOf(t, r.Render(inst, 1, false, false, false))
 	require.Contains(t, line, "+2200 -12")
 	require.NotContains(t, line, "+2200,-12")
 }
@@ -366,7 +371,7 @@ func TestDiffStatsAreSpaceSeparated(t *testing.T) {
 // "Ꮧ-TASK-5636" reads as though the hyphen were part of the branch name.
 func TestBranchGlyphIsNotFollowedByAHyphen(t *testing.T) {
 	r, inst := newTestRenderer(t, 80, "TASK-5636-Vis-6", ci.Status{})
-	line := branchLineOf(t, r.Render(inst, 1, false, false))
+	line := branchLineOf(t, r.Render(inst, 1, false, false, false))
 	require.Contains(t, line, branchIcon+" TASK-5636-Vis-6")
 	require.NotContains(t, line, branchIcon+"-")
 }
@@ -380,6 +385,7 @@ func TestBadgeLegendCoversEveryGlyph(t *testing.T) {
 
 	for _, icon := range []string{
 		strings.TrimSpace(readyIcon), strings.TrimSpace(pausedIcon),
+		spinnerLegendFrame, strings.TrimSpace(doneChip),
 		ciSuccessIcon, ciFailureIcon, ciPendingIcon, ciMergedIcon, ciClosedIcon, ciNoPRIcon,
 		ciConflictIcon, ciChangesIcon, ciApprovedIcon,
 	} {
@@ -417,7 +423,7 @@ func TestRepoSessionRowShowsTheDirectory(t *testing.T) {
 
 	// Not branchLineOf: that finds the line by its branch glyph, and the whole
 	// point is that this row does not carry one.
-	line := lineContaining(t, r.Render(plain, 1, false, false), repoIcon)
+	line := lineContaining(t, r.Render(plain, 1, false, false, false), repoIcon)
 	require.Contains(t, line, repoIcon)
 	require.NotContains(t, line, branchIcon)
 	require.NotContains(t, line, "should-not-be-shown")
@@ -455,12 +461,12 @@ func TestThemeChangeReachesTheRenderedRow(t *testing.T) {
 	})
 
 	r, inst := newTestRenderer(t, 80, "TASK-1", ci.Status{State: ci.StateSuccess, PRNumber: 1})
-	base := r.Render(inst, 1, true, false)
+	base := r.Render(inst, 1, true, false, false)
 
 	dracula, ok := theme.Builtin("dracula")
 	require.True(t, ok)
 	theme.Set(dracula)
-	themed := r.Render(inst, 1, true, false)
+	themed := r.Render(inst, 1, true, false, false)
 
 	require.NotEqual(t, base, themed, "the theme did not reach the rendered row")
 	// The change must be colour only: a palette cannot move a character.
@@ -471,3 +477,434 @@ func TestThemeChangeReachesTheRenderedRow(t *testing.T) {
 var ansiPattern = regexp.MustCompile(`\x1b\[[0-9;]*m`)
 
 func stripANSI(s string) string { return ansiPattern.ReplaceAllString(s, "") }
+
+// Feedback is not exclusive with the review verdict: a pull request is routinely
+// approved AND still carrying remarks. Collapsing them into one marker slot would
+// hide whichever lost.
+func TestTheBadgeShowsAReviewVerdictAndFeedbackTogether(t *testing.T) {
+	status := ci.Status{
+		State:    ci.StateSuccess,
+		PRNumber: 4471,
+		Review:   ci.ReviewApproved,
+		Feedback: ci.FeedbackOutstanding,
+	}
+	plainBadge, _ := ciBadge(status, lipgloss.NoColor{})
+	require.Equal(t, "✓ #4471 ★ ❞", plainBadge)
+}
+
+// The marker is dropped where a remark is history: a merged pull request's
+// conversation is over, and a closed one's is moot.
+func TestATerminalPullRequestCarriesNoFeedbackMarker(t *testing.T) {
+	for _, state := range []ci.State{ci.StateMerged, ci.StateClosed, ci.StateNoPR} {
+		plainBadge, _ := ciBadge(ci.Status{State: state, Feedback: ci.FeedbackOutstanding}, lipgloss.NoColor{})
+		require.NotContains(t, plainBadge, ciCommentIcon, "state %v", state)
+	}
+}
+
+// The two halves of the badge must stay in step: plain is what the row subtracts
+// from the branch name's width budget, so a span added to one and not the other
+// overflows the pane.
+func TestTheFeedbackMarkerIsCountedInTheBadgeWidth(t *testing.T) {
+	quiet, _ := ciBadge(ci.Status{State: ci.StateSuccess, PRNumber: 4473}, lipgloss.NoColor{})
+	noisy, _ := ciBadge(ci.Status{State: ci.StateSuccess, PRNumber: 4473, Feedback: ci.FeedbackAddressed}, lipgloss.NoColor{})
+
+	require.Equal(t, runewidth.StringWidth(quiet)+2, runewidth.StringWidth(noisy),
+		"the marker and its leading space must be in the width the caller budgets")
+}
+
+// Outstanding and addressed share a glyph and differ by colour, so the styled
+// half has to actually differ -- otherwise the distinction is invisible.
+func TestOutstandingAndAddressedFeedbackAreStyledDifferently(t *testing.T) {
+	outstanding, _ := feedbackMarker(ci.Status{Feedback: ci.FeedbackOutstanding})
+	addressed, _ := feedbackMarker(ci.Status{Feedback: ci.FeedbackAddressed})
+	none, _ := feedbackMarker(ci.Status{Feedback: ci.FeedbackNone})
+
+	require.Equal(t, ciCommentIcon, outstanding)
+	require.Equal(t, ciCommentIcon, addressed)
+	require.Empty(t, none)
+
+	_, outStyle := feedbackMarker(ci.Status{Feedback: ci.FeedbackOutstanding})
+	_, addStyle := feedbackMarker(ci.Status{Feedback: ci.FeedbackAddressed})
+	require.NotEqual(t, outStyle.GetForeground(), addStyle.GetForeground(),
+		"the two states must not render identically")
+}
+
+func listOfSize(t *testing.T, n, width, height int) *List {
+	t.Helper()
+	spin := spinner.New(spinner.WithSpinner(spinner.MiniDot))
+	l := NewList(&spin, false)
+	repo := t.TempDir()
+	for i := 0; i < n; i++ {
+		inst, err := session.FromInstanceData(session.InstanceData{
+			Title: fmt.Sprintf("TASK-57%02d-a-session", i), Path: repo,
+			Status: session.Paused, Program: "claude", NoWorktree: true})
+		require.NoError(t, err)
+		l.AddInstance(inst)()
+	}
+	l.SetSize(width, height)
+	return l
+}
+
+// The list drew every session and let the surplus fall off the bottom of the
+// terminal: twelve sessions in a forty-row pane rendered sixty-eight rows, and
+// the five that did not fit were unreachable -- no scroll, and nothing to say
+// they existed.
+func TestTheListFitsThePaneItIsGiven(t *testing.T) {
+	for _, height := range []int{40, 30, 20, 12} {
+		l := listOfSize(t, 12, 50, height)
+		for _, sel := range []int{0, 5, 11} {
+			l.SetSelectedInstance(sel)
+			rows := strings.Split(l.String(), "\n")
+			require.LessOrEqual(t, len(rows), height,
+				"height %d, selection %d: rendered %d rows", height, sel, len(rows))
+		}
+	}
+}
+
+// Scrolling exists to keep the selection reachable, so the selected session must
+// be on screen wherever it is in the list.
+func TestTheSelectedSessionIsAlwaysVisible(t *testing.T) {
+	l := listOfSize(t, 12, 50, 24)
+	for sel := 0; sel < 12; sel++ {
+		l.SetSelectedInstance(sel)
+		want := fmt.Sprintf("TASK-57%02d-a-session", sel)
+		require.Contains(t, plain(l.String()), want, "selection %d fell off the pane", sel)
+	}
+	// And going back up brings it back into view.
+	for sel := 11; sel >= 0; sel-- {
+		l.SetSelectedInstance(sel)
+		require.Contains(t, plain(l.String()), fmt.Sprintf("TASK-57%02d-a-session", sel),
+			"selection %d fell off on the way back up", sel)
+	}
+}
+
+// Rows that are not drawn have to be accounted for, or the list silently claims
+// to be the whole of itself.
+func TestHiddenSessionsAreCounted(t *testing.T) {
+	l := listOfSize(t, 12, 50, 24)
+	l.SetSelectedInstance(6)
+	rendered := plain(l.String())
+
+	require.Regexp(t, `↑ \d+ more`, rendered, "sessions above the window must be counted")
+	require.Regexp(t, `↓ \d+ more`, rendered, "sessions below the window must be counted")
+
+	// The two counts plus what is drawn must be the whole list.
+	above := regexp.MustCompile(`↑ (\d+) more`).FindStringSubmatch(rendered)
+	below := regexp.MustCompile(`↓ (\d+) more`).FindStringSubmatch(rendered)
+	drawn := strings.Count(rendered, "-a-session")
+	a, _ := strconv.Atoi(above[1])
+	b, _ := strconv.Atoi(below[1])
+	require.Equal(t, 12, a+b+drawn, "counted %d above + %d below + %d drawn", a, b, drawn)
+}
+
+// A list that fits must not be scrolled, or it would give up two rows and hide
+// two sessions for nothing.
+func TestAListThatFitsIsNotScrolled(t *testing.T) {
+	l := listOfSize(t, 3, 50, 40)
+	rendered := plain(l.String())
+	require.NotContains(t, rendered, "more")
+	for i := 0; i < 3; i++ {
+		require.Contains(t, rendered, fmt.Sprintf("TASK-57%02d-a-session", i))
+	}
+}
+
+// A branch that only restates the title is worse than nothing there: it read
+// "Ꮧ TASK-5..." beneath a title that already said "TASK-5633-Remove-Old-RBAC",
+// truncated past the point of meaning.
+func TestBranchEchoesTitle(t *testing.T) {
+	cases := []struct {
+		branch, title string
+		want          bool
+	}{
+		{"TASK-5719-Entity-Matching", "TASK-5719-Entity-Matching", true},
+		// The configured prefix is exactly the difference between the two.
+		{"TASK-5766-Noerr-Dynamics", "5766-Noerr-Dynamics", true},
+		// Lower-casing is what sanitising does with preserve_branch_case off.
+		{"task-5766-noerr", "5766-Noerr", true},
+		{"feature/unrelated", "TASK-5719", false},
+		{"", "TASK-5719", false},
+		{"TASK-5719", "", false},
+	}
+	for _, c := range cases {
+		require.Equal(t, c.want, branchEchoesTitle(c.branch, c.title),
+			"branchEchoesTitle(%q, %q)", c.branch, c.title)
+	}
+}
+
+// And the width it took came out of the badge's budget, which is dropped FIRST
+// when space is short -- so the half that told you something was the half that
+// disappeared. With the echo gone the badge keeps the line.
+func TestDroppingTheEchoedBranchKeepsTheBadge(t *testing.T) {
+	sp := spinner.New()
+	r := &InstanceRenderer{spinner: &sp}
+	r.setWidth(46)
+
+	inst, err := session.FromInstanceData(session.InstanceData{
+		Title: "TASK-5633-Remove-Old-RBAC", Path: t.TempDir(), Status: session.Paused, Program: "claude",
+		Worktree: session.GitWorktreeData{RepoPath: t.TempDir(), WorktreePath: t.TempDir(),
+			BranchName: "TASK-5633-Remove-Old-RBAC", SessionName: "TASK-5633-Remove-Old-RBAC"},
+	})
+	require.NoError(t, err)
+	inst.SetCurrentBranch("TASK-5633-Remove-Old-RBAC")
+	inst.SetCIStatus(ci.Status{State: ci.StateSuccess, PRNumber: 4472, Feedback: ci.FeedbackOutstanding})
+
+	out := r.Render(inst, 1, false, false, false)
+	// Not branchLineOf: that finds the line by its branch glyph, and a row whose
+	// branch was dropped for saying nothing no longer carries one.
+	line := lineContaining(t, out, "#4472")
+	require.Contains(t, line, "#4472", "the pull request must survive on a narrow row")
+	require.NotContains(t, line, "TASK-5633", "the branch echo must be gone")
+	require.NotContains(t, plain(out), branchIcon, "and the glyph goes with it")
+}
+
+// A session being named used to render as a bare number and an empty branch
+// glyph: you typed into a row that showed nothing back, with the footer as the
+// only sign anything was happening.
+func TestTheNamingRowShowsWhatIsHappening(t *testing.T) {
+	sp := spinner.New()
+	r := &InstanceRenderer{spinner: &sp}
+	r.setWidth(46)
+
+	inst, err := session.NewInstance(session.InstanceOptions{Title: "", Path: ".", Program: "echo"})
+	require.NoError(t, err)
+
+	r.naming, r.branchPreview = true, ""
+	empty := plain(r.Render(inst, 6, true, false, true))
+	require.Contains(t, empty, namingCursor, "a cursor says where the typing goes")
+	require.Contains(t, empty, "name this session", "and a placeholder says what is wanted")
+	require.NotContains(t, empty, readyIcon,
+		"a session that does not exist yet must not claim a status")
+
+	// Typing previews the branch the name will create -- the one place the prefix
+	// and sanitising rules are visible before they have already been applied.
+	require.NoError(t, inst.SetTitle("my-feature"))
+	r.branchPreview = "TASK-my-feature"
+	typed := plain(r.Render(inst, 6, true, false, true))
+	require.Contains(t, typed, "my-feature"+namingCursor)
+	require.Contains(t, typed, "TASK-my-feature")
+
+	// Only the row being named: everything else renders as before.
+	r.naming = true
+	other := plain(r.Render(inst, 2, false, false, false))
+	require.NotContains(t, other, namingCursor)
+}
+
+// The list and the pane beside it both led with the same blank gap, so every
+// screen spent a row on the same piece of nothing twice over. Trimmed together
+// they stay level -- which is the constraint: the session rows have to start
+// where the pane's content starts, or the two columns read as unrelated.
+func TestTheListAndTheTabbedWindowStartLevel(t *testing.T) {
+	sp := spinner.New(spinner.WithSpinner(spinner.MiniDot))
+	l := NewList(&sp, false)
+	inst, err := session.FromInstanceData(session.InstanceData{
+		Title: "TASK-5700-a-session", Path: t.TempDir(), Status: session.Paused,
+		Program: "claude", NoWorktree: true})
+	require.NoError(t, err)
+	l.AddInstance(inst)()
+
+	w := NewTabbedWindow(NewPreviewPane(), NewDiffPane(), NewTerminalPane(), NewRunPane(dev.New(nil)))
+	const width, height = 50, 30
+	l.SetSize(width, height)
+	w.SetSize(width, height)
+
+	firstRow := func(lines []string, match func(string) bool) int {
+		for i, line := range lines {
+			if match(plain(line)) {
+				return i
+			}
+		}
+		return -1
+	}
+
+	listLines := strings.Split(l.String(), "\n")
+	tabLines := strings.Split(w.String(), "\n")
+
+	titleRow := firstRow(listLines, func(s string) bool { return strings.Contains(s, "Instances") })
+	tabTopRow := firstRow(tabLines, func(s string) bool { return strings.Contains(s, "╭") })
+	require.Equal(t, tabTopRow, titleRow, "the list title and the tab bar must start on the same row")
+
+	// And exactly one blank row leads both, rather than two.
+	require.Equal(t, 1, titleRow, "one blank row above the title, not two")
+}
+
+// The headline behaviour. A session that has ended its turn with a shell still
+// running must not look finished: it will wake up and carry on by itself, and the
+// ready dot is an invitation to carry on yourself.
+func TestShellStillRunningDoesNotLookFinished(t *testing.T) {
+	r, inst := newTestRenderer(t, 80, "TASK-5823-S2S", ci.Status{})
+	inst.Status = session.Ready
+	inst.SetActivity(session.ActivityShell, 1)
+
+	out := r.Render(inst, 1, false, false, false)
+	require.NotContains(t, out, strings.TrimSpace(readyIcon),
+		"a session with a shell still running rendered the ready dot")
+	require.Contains(t, out, r.spinner.View(), "the row should still be animating")
+}
+
+// The chip is what makes a finish visible to someone who was reading another
+// pane, and it has to expire on its own -- a list left alone becomes a wall of
+// chips saying nothing.
+func TestJustFinishedChipExpires(t *testing.T) {
+	r, inst := newTestRenderer(t, 80, "TASK-5823-S2S", ci.Status{})
+	inst.Status = session.Ready
+	inst.SetActivity(session.ActivityWorking, 0)
+	inst.SetActivity(session.ActivityIdle, 0)
+	finished := inst.DoneAt()
+
+	r.now = func() time.Time { return finished.Add(doneChipWindow - time.Second) }
+	require.Contains(t, r.Render(inst, 1, false, false, false), strings.TrimSpace(doneChip))
+
+	r.now = func() time.Time { return finished.Add(doneChipWindow + time.Second) }
+	out := r.Render(inst, 1, false, false, false)
+	require.NotContains(t, out, strings.TrimSpace(doneChip))
+	require.Contains(t, out, strings.TrimSpace(readyIcon), "it should settle to the ready dot")
+}
+
+// The chip is a word where every other mark is a single glyph, and like the
+// dev-stack mark it takes its room out of the title's column. If it did not, the
+// list would visibly jump sideways every time a session ended.
+func TestJustFinishedChipDoesNotChangeRowWidth(t *testing.T) {
+	r, inst := newTestRenderer(t, 80, "TASK-5823-S2S", ci.Status{})
+	inst.Status = session.Ready
+	idle := lipgloss.Width(r.Render(inst, 1, false, false, false))
+
+	inst.SetActivity(session.ActivityWorking, 0)
+	inst.SetActivity(session.ActivityIdle, 0)
+	r.now = inst.DoneAt
+
+	require.Contains(t, r.Render(inst, 1, false, false, false), strings.TrimSpace(doneChip))
+	require.Equal(t, idle, lipgloss.Width(r.Render(inst, 1, false, false, false)))
+}
+
+// Moving onto a row is how a finish is acknowledged, so the mark must survive the
+// cursor merely sitting elsewhere and must not survive arriving.
+func TestSelectingARowAcknowledgesItsFinish(t *testing.T) {
+	l := &List{renderer: &InstanceRenderer{}}
+	l.SetSize(80, 40)
+
+	var insts []*session.Instance
+	for _, title := range []string{"first", "second"} {
+		inst, err := session.NewInstance(session.InstanceOptions{Title: title, Path: ".", Program: "echo"})
+		require.NoError(t, err)
+		l.AddInstance(inst)
+		inst.SetActivity(session.ActivityWorking, 0)
+		inst.SetActivity(session.ActivityIdle, 0)
+		insts = append(insts, inst)
+	}
+
+	// AddInstance selects as it goes, so start from a known cursor and re-stamp.
+	l.SetSelectedInstance(0)
+	for _, inst := range insts {
+		inst.SetActivity(session.ActivityWorking, 0)
+		inst.SetActivity(session.ActivityIdle, 0)
+	}
+
+	require.False(t, insts[1].DoneAt().IsZero(), "an unvisited finish should stand")
+	l.Down()
+	require.True(t, insts[1].DoneAt().IsZero(), "arriving on the row should acknowledge it")
+	require.False(t, insts[0].DoneAt().IsZero(), "the row left behind keeps its mark")
+}
+
+// unbackedRunes returns the printable characters on a rendered line that are
+// drawn with no background colour set.
+//
+// A selected row is a continuous bar, and the way it stops being one is subtle:
+// every segment of the row is rendered with its own style, and lipgloss closes
+// each one with a reset, so any plain string joined between two styled segments
+// falls back to the terminal's own background and punches a hole through the bar.
+func unbackedRunes(line string) string {
+	var out []rune
+	backed := false
+	for i := 0; i < len(line); {
+		if line[i] == 0x1b {
+			end := strings.IndexByte(line[i:], 'm')
+			if end < 0 {
+				break
+			}
+			for _, code := range strings.Split(line[i+2:i+end], ";") {
+				switch {
+				case code == "0", code == "", code == "49":
+					backed = false
+				case strings.HasPrefix(code, "4"):
+					backed = true
+				}
+			}
+			i += end + 1
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(line[i:])
+		if !backed && r != '\n' {
+			out = append(out, r)
+		}
+		i += size
+	}
+	return string(out)
+}
+
+// The selection bar has to be unbroken. It broke between the dev-stack mark and
+// the status mark, which are styled separately with a plain space joined between
+// them: on a Solarized selected row that space showed as a dark notch in the
+// middle of the bar.
+func TestSelectedRowHasNoBackgroundGaps(t *testing.T) {
+	previous := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	t.Cleanup(func() { lipgloss.SetColorProfile(previous) })
+	before := theme.Current()
+	t.Cleanup(func() { theme.Set(before) })
+	solarized, ok := theme.Builtin("solarized")
+	require.True(t, ok)
+	theme.Set(solarized)
+
+	r, inst := newTestRenderer(t, 80, "TASK-5635-UI", ci.Status{State: ci.StateFailure, PRNumber: 4540})
+	inst.Status = session.Ready
+	// The mark is what precedes the gap, so the row has to be carrying it.
+	r.devStackTitle = inst.Title
+	r.devStackState = dev.LampUp
+
+	for n, line := range strings.Split(r.Render(inst, 2, true, false, false), "\n") {
+		require.Empty(t, unbackedRunes(line),
+			"line %d of a selected row has cells with no background: the bar is broken", n)
+	}
+}
+
+// The glyph labels a name. With the name dropped -- an echo of the title, or a
+// pane too narrow to fit it -- it labels an empty space, and a stray mark under
+// the title reads as a rendering fault rather than as an icon.
+func TestTheBranchGlyphGoesWithItsName(t *testing.T) {
+	render := func(t *testing.T, title, branch string) string {
+		t.Helper()
+		inst, err := session.NewInstance(session.InstanceOptions{Title: title, Path: ".", Program: "echo"})
+		require.NoError(t, err)
+		inst.Branch = branch
+		inst.SetDiffStats(&git.DiffStats{Added: 6500, Removed: 193})
+
+		sp := spinner.New()
+		r := &InstanceRenderer{spinner: &sp}
+		r.setWidth(80)
+		return r.Render(inst, 2, false, false, false)
+	}
+
+	// The real case: a configured TASK- prefix applied to a branch that already
+	// carries it, under a title that already said the same thing.
+	echoed := render(t, "TASK-5635-UI", "TASK-TASK-5635-UI")
+	require.NotContains(t, plain(echoed), branchIcon,
+		"a branch dropped for saying nothing should take its glyph with it")
+
+	// The guard has to be the empty name, not the glyph: a branch worth showing
+	// still gets one.
+	named := render(t, "session", "TASK-5766-Noerr-Dynamics")
+	require.Contains(t, plain(named), branchIcon+" TASK-5766-Noerr-Dynamics")
+
+	// The width the glyph would have taken stays spent rather than reclaimed, so
+	// the diff stats sit in the same column on both rows. Reclaiming it would slide
+	// them sideways on whichever rows happened to have an echoed branch.
+	require.Equal(t, lipgloss.Width(named), lipgloss.Width(echoed))
+
+	columnOf := func(t *testing.T, out, needle string) int {
+		t.Helper()
+		line := lineContaining(t, plain(out), needle)
+		return runewidth.StringWidth(line[:strings.Index(line, needle)])
+	}
+	require.Equal(t, columnOf(t, named, "-193"), columnOf(t, echoed, "-193"),
+		"the diff stats should not move when the glyph goes")
+}

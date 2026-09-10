@@ -1,12 +1,15 @@
 package app
 
 import (
+	"adroit/cmd"
 	"adroit/config"
 	"adroit/keys"
 	"adroit/log"
 	"adroit/session"
 	"adroit/session/ci"
+	"adroit/session/dev"
 	"adroit/session/git"
+	"adroit/session/tmux"
 	"adroit/theme"
 	"adroit/ui"
 	"adroit/ui/overlay"
@@ -106,12 +109,62 @@ type home struct {
 	textOverlay *overlay.TextOverlay
 	// confirmationOverlay displays confirmation modals
 	confirmationOverlay *overlay.ConfirmationOverlay
+	// confirmedActionMsg holds the message produced by a confirmed action, to be
+	// delivered on the way out of stateConfirm. The overlay's OnConfirm callback
+	// cannot return one -- it is invoked from inside a key handler, not from the
+	// update loop -- so without this an action's error is discarded and a refused
+	// kill or a failed push looks exactly like a successful one.
+	confirmedActionMsg tea.Msg
+
+	// devStack owns the singleton development stack. Nil is impossible; an
+	// unconfigured stack is a live object that reports itself unconfigured, so
+	// every call site can ask rather than nil-check.
+	devStack *dev.Stack
 
 	// themePicker is open only in stateTheme. themeBeforePicker is the palette
 	// that was in use when it opened, kept here rather than in the picker so
 	// cancelling restores it from the one place that installed it.
 	themePicker       *overlay.ThemePicker
 	themeBeforePicker theme.Palette
+}
+
+// reapOrphanedTerminals kills the Terminal-tab shells of sessions that are gone.
+//
+// The pane closes a terminal when its session is killed in the same run, but a
+// terminal outlives the process that made it, and nothing ever looked at the
+// ones left behind. They accumulate for as long as the tmux server lives: seven
+// were found on this machine, for sessions killed days earlier.
+//
+// Only the terminals. An agent's own session carries a live conversation and is
+// deliberately left alone -- it is what pausing and resuming rely on, and a
+// session missing from the list is not proof its work is finished.
+func reapOrphanedTerminals(instances []*session.Instance) {
+	reapOrphanedTerminalsWith(cmd.MakeExecutor(), instances)
+}
+
+func reapOrphanedTerminalsWith(exec cmd.Executor, instances []*session.Instance) {
+	names, err := tmux.ListSessionNames(exec)
+	if err != nil {
+		log.WarningLog.Printf("could not list tmux sessions to reap terminals: %v", err)
+		return
+	}
+
+	live := make(map[string]bool, len(instances))
+	for _, instance := range instances {
+		live[tmux.SessionNameFor(ui.TerminalSessionName(instance.Title))] = true
+	}
+
+	prefix := tmux.SessionNameFor(ui.TerminalSessionName(""))
+	for _, name := range names {
+		if !strings.HasPrefix(name, prefix) || live[name] {
+			continue
+		}
+		if err := tmux.KillSession(exec, name); err != nil {
+			log.WarningLog.Printf("could not reap orphaned terminal %s: %v", name, err)
+			continue
+		}
+		log.InfoLog.Printf("reaped orphaned terminal session %s", name)
+	}
 }
 
 func newHome(ctx context.Context, program string, autoYes bool) *home {
@@ -128,26 +181,44 @@ func newHome(ctx context.Context, program string, autoYes bool) *home {
 		os.Exit(1)
 	}
 
+	devStack := dev.New(appConfig.Dev)
+
 	h := &home{
-		ctx:          ctx,
-		spinner:      spinner.New(spinner.WithSpinner(spinner.MiniDot)),
-		menu:         ui.NewMenu(),
-		tabbedWindow: ui.NewTabbedWindow(ui.NewPreviewPane(), ui.NewDiffPane(), ui.NewTerminalPane()),
-		errBox:       ui.NewErrBox(),
-		storage:      storage,
-		appConfig:    appConfig,
-		program:      program,
-		autoYes:      autoYes,
-		state:        stateDefault,
-		appState:     appState,
+		ctx:     ctx,
+		spinner: spinner.New(spinner.WithSpinner(spinner.MiniDot)),
+		menu:    ui.NewMenu(),
+		tabbedWindow: ui.NewTabbedWindow(
+			ui.NewPreviewPane(), ui.NewDiffPane(), ui.NewTerminalPane(), ui.NewRunPane(devStack)),
+		errBox:    ui.NewErrBox(),
+		storage:   storage,
+		appConfig: appConfig,
+		program:   program,
+		autoYes:   autoYes,
+		state:     stateDefault,
+		appState:  appState,
+		devStack:  devStack,
 	}
 	h.list = ui.NewList(&h.spinner, autoYes)
+	h.menu.SetDevEnabled(devStack.Configured())
 
 	// Load saved instances
 	instances, err := storage.LoadInstances()
 	if err != nil {
 		fmt.Printf("Failed to load instances: %v\n", err)
 		os.Exit(1)
+	}
+
+	reapOrphanedTerminals(instances)
+
+	// A stack started by a previous run is still holding the ports, so adopt it
+	// before anything tries to start another one.
+	if title := appState.GetDevStackInstance(); title != "" {
+		for _, instance := range instances {
+			if instance.Title == title {
+				devStack.Adopt(title, instance.DevDir())
+				break
+			}
+		}
 	}
 
 	// Add loaded instances to the list
@@ -169,9 +240,14 @@ func (m *home) updateHandleWindowSizeEvent(msg tea.WindowSizeMsg) {
 	listWidth := int(float32(msg.Width) * 0.3)
 	tabsWidth := msg.Width - listWidth
 
-	// Menu takes 10% of height, list and window take 90%
-	contentHeight := int(float32(msg.Height) * 0.9)
-	menuHeight := msg.Height - contentHeight - 1     // minus 1 for error box
+	// Menu takes 10% of height, list and window take 90%.
+	//
+	// Three rows are spoken for before the split: the error box, and the blank
+	// row View pads above each of the list and the preview. That padding row was
+	// unbudgeted, so every frame composed one row taller than the terminal and
+	// the whole view scrolled by one -- costing the top row on every redraw.
+	contentHeight := int(float32(msg.Height)*0.9) - 1
+	menuHeight := msg.Height - contentHeight - 2     // the error box, and the padding row
 	m.errBox.SetSize(int(float32(msg.Width)*0.9), 1) // error box takes 1 row
 
 	m.tabbedWindow.SetSize(tabsWidth, contentHeight)
@@ -200,7 +276,8 @@ func (m *home) Init() tea.Cmd {
 			time.Sleep(100 * time.Millisecond)
 			return previewTickMsg{}
 		},
-		tickUpdateMetadataCmd(m.snapshotActiveInstances(), m.list.GetSelectedInstance(), m.appConfig.CIStatusEnabled()),
+		tickUpdateMetadataCmd(
+			m.snapshotActiveInstances(), m.list.GetSelectedInstance(), m.appConfig.CIStatusEnabled(), m.devStack),
 	)
 }
 
@@ -246,17 +323,57 @@ func (m *home) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 		return m, tea.Batch(tea.WindowSize(), m.instanceChanged())
+	case devStackStoppedMsg:
+		m.syncDevBadge()
+		if msg.err != nil {
+			return m, tea.Batch(m.instanceChanged(), m.handleError(msg.err))
+		}
+		return m, m.instanceChanged()
+	case devStackStartedMsg:
+		if msg.err != nil {
+			// The record is only true while the stack is up; a failed start must
+			// not leave the next run adopting something that never existed.
+			if err := m.appState.SetDevStackInstance(""); err != nil {
+				log.WarningLog.Printf("could not clear the dev stack session: %v", err)
+			}
+			m.syncDevBadge()
+			return m, tea.Batch(m.instanceChanged(), m.handleError(msg.err))
+		}
+		return m, m.instanceChanged()
 	case metadataUpdateDoneMsg:
 		for _, r := range msg.results {
 			// Skip instances that were paused while metadata was being computed
 			if r.instance.Status == session.Paused {
 				continue
 			}
-			if r.updated {
+			// Where the agent's own interface can be read, believe it. The
+			// content hash cannot see the case that matters: a session that has
+			// ended its turn with a background shell still running holds a
+			// perfectly still pane, and the hash calls that finished -- so the row
+			// goes green and invites you to carry on, moments before the agent
+			// wakes up and starts writing again.
+			switch {
+			case r.pane.Legible && r.pane.Working:
+				r.instance.SetActivity(session.ActivityWorking, r.pane.BackgroundShells)
 				r.instance.SetStatus(session.Running)
-			} else if r.hasPrompt {
+			case r.pane.Legible && r.pane.BackgroundShells > 0:
+				r.instance.SetActivity(session.ActivityShell, r.pane.BackgroundShells)
+				r.instance.SetStatus(session.Running)
+			case r.pane.Legible:
+				// A pending confirmation is not a finished turn, so it neither
+				// clears the activity nor stamps a finish; auto-yes answers it and
+				// the next tick sees whatever it produced.
+				if r.pane.HasPrompt {
+					r.instance.TapEnter()
+					break
+				}
+				r.instance.SetActivity(session.ActivityIdle, 0)
+				r.instance.SetStatus(session.Ready)
+			case r.pane.Updated:
+				r.instance.SetStatus(session.Running)
+			case r.pane.HasPrompt:
 				r.instance.TapEnter()
-			} else {
+			default:
 				r.instance.SetStatus(session.Ready)
 			}
 			if r.diffStats != nil && r.diffStats.Error != nil {
@@ -270,7 +387,9 @@ func (m *home) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			r.instance.SetCIStatus(r.ciStatus)
 			r.instance.SetCurrentBranch(r.currentBranch)
 		}
-		return m, tickUpdateMetadataCmd(m.snapshotActiveInstances(), m.list.GetSelectedInstance(), m.appConfig.CIStatusEnabled())
+		m.syncDevBadge()
+		return m, tickUpdateMetadataCmd(
+			m.snapshotActiveInstances(), m.list.GetSelectedInstance(), m.appConfig.CIStatusEnabled(), m.devStack)
 	case tea.MouseMsg:
 		// Handle mouse wheel events for scrolling the diff/preview pane
 		if msg.Action == tea.MouseActionPress {
@@ -376,6 +495,18 @@ func (m *home) handleMenuHighlighting(msg tea.KeyMsg) (cmd tea.Cmd, returnEarly 
 	if m.state == statePrompt || m.state == stateHelp || m.state == stateConfirm || m.state == stateTheme {
 		return nil, false
 	}
+	// While a name is being typed the row owns every printable key. Most letters
+	// are also shortcuts here -- n, r, t, d, x, p, c, g, o -- so without this,
+	// typing "post-ai-svg" highlighted a different menu entry on nearly every
+	// keystroke and re-sent each one through the update loop to get it delivered.
+	// Enter, tab and escape still highlight: they are the ones the menu is
+	// advertising while the row is being named.
+	if m.state == stateNew {
+		switch msg.Type {
+		case tea.KeyRunes, tea.KeySpace, tea.KeyBackspace:
+			return nil, false
+		}
+	}
 	// If it's in the global keymap, we should try to highlight it.
 	name, ok := keys.GlobalKeyStringsMap[msg.String()]
 	if !ok {
@@ -415,6 +546,11 @@ func (m *home) handleKeyPress(msg tea.KeyMsg) (mod tea.Model, cmd tea.Cmd) {
 	}
 
 	if m.state == stateNew {
+		// The preview follows every keystroke, and is cleared by every way out.
+		defer func() {
+			m.syncNaming(m.state == stateNew)
+		}()
+
 		// Handle quit commands first. Don't handle q because the user might want to type that.
 		if msg.String() == "ctrl+c" {
 			m.state = stateDefault
@@ -638,6 +774,12 @@ func (m *home) handleKeyPress(msg tea.KeyMsg) (mod tea.Model, cmd tea.Cmd) {
 		if shouldClose {
 			m.state = stateDefault
 			m.confirmationOverlay = nil
+			// Deliver whatever the confirmed action produced -- an error to show, or
+			// an instanceChangedMsg -- now that we are back in the update loop.
+			if actionMsg := m.confirmedActionMsg; actionMsg != nil {
+				m.confirmedActionMsg = nil
+				return m, func() tea.Msg { return actionMsg }
+			}
 			return m, nil
 		}
 		return m, nil
@@ -660,6 +802,10 @@ func (m *home) handleKeyPress(msg tea.KeyMsg) (mod tea.Model, cmd tea.Cmd) {
 		// If in terminal tab and in scroll mode, exit scroll mode
 		if m.tabbedWindow.IsInTerminalTab() && m.tabbedWindow.IsTerminalInScrollMode() {
 			m.tabbedWindow.ResetTerminalToNormalMode()
+			return m, m.instanceChanged()
+		}
+		if m.tabbedWindow.IsInRunTab() && m.tabbedWindow.IsRunInScrollMode() {
+			m.tabbedWindow.ResetRunToNormalMode()
 			return m, m.instanceChanged()
 		}
 	}
@@ -724,6 +870,7 @@ func (m *home) handleKeyPress(msg tea.KeyMsg) (mod tea.Model, cmd tea.Cmd) {
 		m.list.SetSelectedInstance(m.list.NumInstances() - 1)
 		m.state = stateNew
 		m.menu.SetState(ui.StateNewInstance)
+		m.syncNaming(true)
 
 		return m, nil
 	case keys.KeyUp:
@@ -750,23 +897,44 @@ func (m *home) handleKeyPress(msg tea.KeyMsg) (mod tea.Model, cmd tea.Cmd) {
 
 		// Create the kill action as a tea.Cmd
 		killAction := func() tea.Msg {
-			// Get worktree and check if branch is checked out
-			worktree, err := selected.GetGitWorktree()
-			if err != nil {
-				return err
-			}
+			// A session running in the repository itself has no worktree to remove
+			// and no branch of its own to protect, so there is nothing to check --
+			// only the tmux session and our record of it to tear down. Asking for the
+			// worktree anyway returns an error, and killing it would then do nothing
+			// at all: the session would survive the confirmation, and survive a
+			// restart too, because storage is written further down.
+			if !selected.NoWorktree() {
+				// Get worktree and check if branch is checked out
+				worktree, err := selected.GetGitWorktree()
+				if err != nil {
+					return err
+				}
 
-			checkedOut, err := worktree.IsBranchCheckedOut()
-			if err != nil {
-				return err
-			}
+				checkedOut, err := worktree.IsBranchCheckedOut()
+				if err != nil {
+					return err
+				}
 
-			if checkedOut {
-				return fmt.Errorf("instance %s is currently checked out", selected.Title)
+				if checkedOut {
+					return fmt.Errorf("instance %s is currently checked out", selected.Title)
+				}
 			}
 
 			// Clean up terminal session for this instance
 			m.tabbedWindow.CleanupTerminalForInstance(selected.Title)
+
+			// A stack outlives the app but must not outlive the session it was
+			// running for: its worktree is about to be removed out from under it,
+			// and it would go on holding the ports with nothing left to serve.
+			if m.devStack.RunningFor() == selected.Title {
+				if err := m.devStack.Stop(); err != nil {
+					log.WarningLog.Printf("could not stop the dev stack: %v", err)
+				}
+				if err := m.appState.SetDevStackInstance(""); err != nil {
+					log.WarningLog.Printf("could not clear the dev stack session: %v", err)
+				}
+				m.syncDevBadge()
+			}
 
 			// Delete from storage first
 			if err := m.storage.DeleteInstance(selected.Title); err != nil {
@@ -829,6 +997,10 @@ func (m *home) handleKeyPress(msg tea.KeyMsg) (mod tea.Model, cmd tea.Cmd) {
 			m.instanceChanged()
 		})
 		return m, nil
+	case keys.KeyDev:
+		return m, m.startDevStack()
+	case keys.KeyDevStop:
+		return m, m.stopDevStack()
 	case keys.KeyTheme:
 		m.themeBeforePicker = theme.Current()
 		m.themePicker = overlay.NewThemePicker(m.appConfig.Theme)
@@ -888,6 +1060,22 @@ func (m *home) handleKeyPress(msg tea.KeyMsg) (mod tea.Model, cmd tea.Cmd) {
 		if selected == nil || selected.Paused() || selected.Status == session.Loading || !selected.TmuxAlive() {
 			return m, nil
 		}
+		// Run tab: attach to the stack's own pane, wherever it is running. Not
+		// gated on the selected session, unlike every other attach here: the pane
+		// belongs to the stack, and the row the cursor happens to be on has no
+		// bearing on it.
+		if m.tabbedWindow.IsInRunTab() {
+			m.showHelpScreen(helpTypeInstanceAttach{}, func() {
+				ch, err := m.tabbedWindow.AttachRun()
+				if err != nil {
+					m.handleError(err)
+					return
+				}
+				<-ch
+				m.state = stateDefault
+			})
+			return m, nil
+		}
 		// Terminal tab: attach to terminal session
 		if m.tabbedWindow.IsInTerminalTab() {
 			m.showHelpScreen(helpTypeInstanceAttach{}, func() {
@@ -926,6 +1114,122 @@ func (m *home) handleKeyPress(msg tea.KeyMsg) (mod tea.Model, cmd tea.Cmd) {
 
 // instanceChanged updates the preview pane, menu, and diff pane based on the selected instance. It returns an error
 // Cmd if there was any error.
+// syncDevBadge pushes the stack's current verdict onto the row that owns it.
+func (m *home) syncDevBadge() {
+	status := m.devStack.Snapshot()
+	// The menu advertises the stop key off this, so it has to be told even when
+	// there is nothing to badge.
+	m.menu.SetDevRunning(status.Running)
+
+	title, state := status.Title, status.State()
+	if title == "" {
+		state = dev.LampDown
+	}
+	m.list.SetDevStack(title, state)
+	// The tab carries the same verdict, which is what answers the question from
+	// a tab other than Run: the list badge only marks the row that owns it.
+	m.tabbedWindow.SetDevStack(title, state)
+}
+
+// stopDevStack tears the development stack down, wherever it is running.
+//
+// Deliberately not scoped to the selected session: there is one stack, and the
+// row the cursor is on has no bearing on it. Nor is it confirmed -- unlike
+// killing a session, stopping a stack destroys no work and costs one keypress
+// to undo.
+func (m *home) stopDevStack() tea.Cmd {
+	if !m.devStack.Configured() || m.devStack.RunningFor() == "" {
+		return nil
+	}
+
+	// Cleared before the stop rather than after: the record exists so the next
+	// run can adopt a stack that is still up, and a crash midway through a
+	// teardown must not leave it pointing at one that is on its way out.
+	if err := m.appState.SetDevStackInstance(""); err != nil {
+		log.WarningLog.Printf("could not clear the dev stack session: %v", err)
+	}
+
+	stack := m.devStack
+	return func() tea.Msg {
+		return devStackStoppedMsg{err: stack.Stop()}
+	}
+}
+
+// devStackStoppedMsg reports the outcome of tearing the stack down.
+type devStackStoppedMsg struct {
+	err error
+}
+
+// devStackStartedMsg reports the outcome of pointing the stack at a session.
+type devStackStartedMsg struct {
+	title string
+	err   error
+}
+
+// startDevStack points the development stack at the selected session.
+//
+// The work happens off the update loop and takes seconds to tens of seconds: it
+// waits for the previous stack's ports to be released and for shared services to
+// answer. Blocking the loop for that would freeze the interface over exactly the
+// interval the user most wants to watch.
+func (m *home) startDevStack() tea.Cmd {
+	if !m.devStack.Configured() {
+		return m.handleError(fmt.Errorf(
+			"no dev stack is configured: add a \"dev\" block to the Adroit config"))
+	}
+
+	selected := m.list.GetSelectedInstance()
+	if selected == nil || selected.Status == session.Loading {
+		return nil
+	}
+	if selected.Status == session.Paused {
+		return m.handleError(fmt.Errorf("session %s is paused: resume it before running its stack", selected.Title))
+	}
+
+	dir := selected.DevDir()
+	if dir == "" {
+		return m.handleError(fmt.Errorf("session %s has no directory to run a stack in", selected.Title))
+	}
+
+	title := selected.Title
+
+	// Recorded before the start rather than after: the tmux session outlives this
+	// process, so a crash between launching it and writing the record would leave
+	// a stack running that the next run cannot attribute to anything.
+	if err := m.appState.SetDevStackInstance(title); err != nil {
+		log.WarningLog.Printf("could not record the dev stack session: %v", err)
+	}
+	m.list.SetDevStack(title, dev.LampPending)
+	m.menu.SetDevRunning(true)
+
+	// Switch to the tab that shows what is happening. The whole point of the key
+	// is watching the stack come up, and it takes long enough that landing on the
+	// agent's output instead reads as nothing having happened.
+	m.tabbedWindow.SelectRunTab()
+
+	stack := m.devStack
+	return func() tea.Msg {
+		return devStackStartedMsg{title: title, err: stack.Start(title, dir)}
+	}
+}
+
+// syncNaming tells the list a session is being named, and what branch the name
+// typed so far would create.
+//
+// Computed here rather than in the renderer because it needs the loaded config
+// -- the prefix and the case policy -- and the renderer runs every frame.
+func (m *home) syncNaming(on bool) {
+	if !on {
+		m.list.SetNaming(false, "")
+		return
+	}
+	title := ""
+	if n := m.list.NumInstances(); n > 0 {
+		title = m.list.GetInstances()[n-1].Title
+	}
+	m.list.SetNaming(true, git.PreviewBranchName(m.appConfig.BranchPrefix, m.appConfig.PreserveBranchCase, title))
+}
+
 func (m *home) instanceChanged() tea.Cmd {
 	// selected may be nil
 	selected := m.list.GetSelectedInstance()
@@ -940,6 +1244,9 @@ func (m *home) instanceChanged() tea.Cmd {
 		return m.handleError(err)
 	}
 	if err := m.tabbedWindow.UpdateTerminal(selected); err != nil {
+		return m.handleError(err)
+	}
+	if err := m.tabbedWindow.UpdateRun(selected); err != nil {
 		return m.handleError(err)
 	}
 	return nil
@@ -1013,9 +1320,9 @@ func (m *home) runBranchSearch(filter string, version uint64) tea.Cmd {
 // instanceMetaResult holds the results of a single instance's metadata update,
 // computed in a background goroutine.
 type instanceMetaResult struct {
-	instance  *session.Instance
-	updated   bool
-	hasPrompt bool
+	instance *session.Instance
+	// pane is one capture's worth of everything the session's pane says.
+	pane      tmux.PaneState
 	diffStats *git.DiffStats
 	ciStatus  ci.Status
 	// currentBranch is "" when the worktree's HEAD could not be resolved, which
@@ -1065,9 +1372,15 @@ func (m *home) snapshotActiveInstances() []*session.Instance {
 // Only the selected instance gets a full diff (with Content); the rest get a
 // lightweight numstat-only summary. This keeps per-instance memory bounded
 // since the diff pane only ever renders the selected one.
-func tickUpdateMetadataCmd(active []*session.Instance, selected *session.Instance, ciEnabled bool) tea.Cmd {
+func tickUpdateMetadataCmd(active []*session.Instance, selected *session.Instance, ciEnabled bool, stack *dev.Stack) tea.Cmd {
 	return func() tea.Msg {
 		time.Sleep(500 * time.Millisecond)
+
+		// On the same tick rather than a timer of its own: the probes are a dial
+		// and two local sockets, far cheaper than the diff this tick already
+		// computes, and a second ticker would be a second source of truth about
+		// how often the interface refreshes.
+		stack.Poll()
 
 		if len(active) == 0 {
 			return metadataUpdateDoneMsg{}
@@ -1081,7 +1394,7 @@ func tickUpdateMetadataCmd(active []*session.Instance, selected *session.Instanc
 				defer wg.Done()
 				r := &results[i]
 				r.instance = instance
-				r.updated, r.hasPrompt = instance.HasUpdated()
+				r.pane = instance.PollPane()
 				if instance == selected {
 					r.diffStats = instance.ComputeDiff()
 				} else {
@@ -1210,14 +1523,18 @@ func (m *home) confirmAction(message string, action tea.Cmd) tea.Cmd {
 	// Set callbacks for confirmation and cancellation
 	m.confirmationOverlay.OnConfirm = func() {
 		m.state = stateDefault
-		// Execute the action if it exists
+		// Execute the action if it exists. It runs here, synchronously, rather than
+		// being handed back as a tea.Cmd: these actions mutate the model (the list,
+		// the terminal panes, storage), which a Cmd's goroutine must not do. Its
+		// message is kept for the update loop to deliver.
 		if action != nil {
-			_ = action()
+			m.confirmedActionMsg = action()
 		}
 	}
 
 	m.confirmationOverlay.OnCancel = func() {
 		m.state = stateDefault
+		m.confirmedActionMsg = nil
 	}
 
 	return nil

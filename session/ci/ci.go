@@ -85,6 +85,9 @@ type Status struct {
 	// unmergeable.
 	Mergeable Mergeability
 	Review    ReviewState
+	// Feedback is whether anyone has left remarks, and whether they are newer
+	// than the branch's last commit.
+	Feedback Feedback
 	// FetchedAt is when the most recent lookup attempt completed. The zero value
 	// means no attempt has completed yet.
 	FetchedAt time.Time
@@ -162,11 +165,20 @@ func refresh(key, repoPath, worktreePath, fallbackBranch string) {
 		branch = fallbackBranch
 	}
 
+	// Read locally: it costs a git call we are already in the neighbourhood of,
+	// where asking gh for the pull request's commits would more than double the
+	// response size for one timestamp. A failure here is not fatal -- it only
+	// means feedback cannot be dated.
+	headTime, headErr := git.HeadCommitTime(worktreePath)
+	if headErr != nil {
+		log.WarningLog.Printf("could not read HEAD time at %s: %v", worktreePath, headErr)
+	}
+
 	var status Status
 	if branch == "" {
 		err = errors.New("no branch to look up")
 	} else {
-		status, err = fetch(repoPath, branch)
+		status, err = fetch(repoPath, branch, headTime)
 	}
 
 	mu.Lock()
@@ -196,20 +208,84 @@ type rollupEntry struct {
 	State      string `json:"state"`
 }
 
+// Feedback is whether a pull request carries review or conversation comments,
+// and whether they landed after the branch's last commit.
+//
+// A separate axis from ReviewState, not another value of it, because they answer
+// different questions and co-occur: a pull request is routinely approved AND
+// carrying unresolved remarks. ReviewState is GitHub's own reviewDecision, which
+// only moves on an approval or a request for changes -- a review submitted as
+// COMMENTED, which is what every review bot here does, leaves it empty. So a
+// pull request with real feedback on it renders identically to one nobody has
+// opened, which is the gap this closes.
+type Feedback int
+
+const (
+	// FeedbackNone: nothing has been said.
+	FeedbackNone Feedback = iota
+	// FeedbackAddressed: there are remarks, but the branch has moved since the
+	// last of them, so they are presumed answered.
+	FeedbackAddressed
+	// FeedbackOutstanding: the last remark is newer than the branch's last
+	// commit -- someone has said something you have not built on yet.
+	FeedbackOutstanding
+)
+
+// reviewEntry is the subset of a review that says what it was and when.
+type reviewEntry struct {
+	State       string    `json:"state"`
+	SubmittedAt time.Time `json:"submittedAt"`
+}
+
+// commentEntry is the subset of a conversation comment that says when.
+type commentEntry struct {
+	CreatedAt time.Time `json:"createdAt"`
+}
+
 type prView struct {
 	Number            int           `json:"number"`
 	State             string        `json:"state"`
 	Mergeable         string        `json:"mergeable"`
 	ReviewDecision    string        `json:"reviewDecision"`
 	StatusCheckRollup []rollupEntry `json:"statusCheckRollup"`
+	// latestReviews rather than reviews: one entry per reviewer instead of every
+	// review ever submitted, which is materially smaller on a long-lived pull
+	// request and carries the same answer, since only the most recent remark
+	// from anyone can still be outstanding.
+	LatestReviews []reviewEntry  `json:"latestReviews"`
+	Comments      []commentEntry `json:"comments"`
+}
+
+// lastRemark returns when the most recent piece of feedback landed, and whether
+// there was any.
+//
+// An approval is not feedback: it is already carried by ReviewState's own marker,
+// and counting it would light the comment marker on every approved pull request.
+func (v prView) lastRemark() (time.Time, bool) {
+	var latest time.Time
+	for _, r := range v.LatestReviews {
+		if strings.EqualFold(r.State, "APPROVED") {
+			continue
+		}
+		if r.SubmittedAt.After(latest) {
+			latest = r.SubmittedAt
+		}
+	}
+	for _, c := range v.Comments {
+		if c.CreatedAt.After(latest) {
+			latest = c.CreatedAt
+		}
+	}
+	return latest, !latest.IsZero()
 }
 
 // fetch runs gh in repoPath and classifies the result.
-func fetch(repoPath, branch string) (Status, error) {
+func fetch(repoPath, branch string, headTime time.Time) (Status, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), fetchTimeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, ghPath, "pr", "view", branch, "--json", "number,state,mergeable,reviewDecision,statusCheckRollup")
+	cmd := exec.CommandContext(ctx, ghPath, "pr", "view", branch,
+		"--json", "number,state,mergeable,reviewDecision,statusCheckRollup,latestReviews,comments")
 	// Run inside the repo so gh resolves the remote itself; this also means a
 	// fork or a non-github remote simply yields an error we swallow.
 	cmd.Dir = repoPath
@@ -244,8 +320,25 @@ func fetch(repoPath, branch string) (Status, error) {
 	status.PRNumber = view.Number
 	status.Mergeable = mergeability(view.Mergeable)
 	status.Review = reviewState(view.ReviewDecision)
+	status.Feedback = feedbackState(view, headTime)
 	status.FetchedAt = time.Now()
 	return status, nil
+}
+
+// feedbackState dates the last remark against the branch's last commit.
+//
+// With no head time -- an unreadable worktree -- feedback is reported as merely
+// present rather than outstanding: claiming it is unanswered is a stronger
+// statement than the evidence supports.
+func feedbackState(v prView, headTime time.Time) Feedback {
+	last, any := v.lastRemark()
+	if !any {
+		return FeedbackNone
+	}
+	if headTime.IsZero() || !last.After(headTime) {
+		return FeedbackAddressed
+	}
+	return FeedbackOutstanding
 }
 
 // terminalState maps a pull request's own state to a verdict, for the states where

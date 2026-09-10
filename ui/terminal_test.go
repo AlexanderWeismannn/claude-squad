@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mattn/go-runewidth"
 	"github.com/stretchr/testify/require"
 )
 
@@ -372,4 +373,31 @@ func TestTerminalCloseForInstance(t *testing.T) {
 	tp.mu.Lock()
 	require.Len(t, tp.sessions, 1, "non-existent close should not affect existing sessions")
 	tp.mu.Unlock()
+}
+
+// The pane must render exactly as many rows as it was given.
+//
+// capture-pane -J undoes the wrapping tmux itself did, so a single line of
+// command output can come back far wider than the pane. Rendered into a
+// fixed-width block those wrap again and N lines become more than N rows, so the
+// pane overflows the border drawn around it. Measured before the fix: 24 rows
+// into a 14-row box.
+func TestTerminalLongOutputDoesNotOverflowThePane(t *testing.T) {
+	const width, height = 60, 14
+
+	p := NewTerminalPane()
+	p.width, p.height = width, height
+	p.currentTitle = "session"
+	p.content = strings.Join([]string{
+		strings.Repeat("long output line ", 20),
+		"\x1b[32mcoloured\x1b[0m " + strings.Repeat("and long ", 30),
+		"short",
+	}, "\n")
+
+	rows := strings.Split(p.String(), "\n")
+	require.Len(t, rows, height, "rendered %d rows into a %d-row box", len(rows), height)
+	for i, row := range rows {
+		require.LessOrEqual(t, runewidth.StringWidth(plain(row)), width,
+			"row %d overruns the pane: %q", i, plain(row))
+	}
 }

@@ -62,6 +62,71 @@ type Config struct {
 	// written before the feature existed has no such key, so nil must not read as
 	// false or the feature would be invisible on upgrade.
 	GitHubCIStatus *bool `json:"github_ci_status,omitempty"`
+	// Dev describes the development stack a session can run. Nil disables the
+	// feature: there is no sensible default command for an arbitrary repository,
+	// and guessing one would run something unexpected in the worktree.
+	Dev *DevConfig `json:"dev,omitempty"`
+}
+
+// DevConfig describes a long-running development stack -- servers, watchers, a
+// queue worker -- that one session at a time can own.
+//
+// The stack is a SINGLETON pointed at a session, not one stack per session: the
+// ports it binds and the services it talks to are machine-wide, so two sessions
+// running it at once would collide on the first listen. Pointing it somewhere
+// else tears the old one down.
+type DevConfig struct {
+	// Command is the shell command that runs the whole stack, from the worktree
+	// root. One command, not a list: the pane it runs in is captured whole for
+	// display, and tmux capture-pane reads a single pane, so a stack split across
+	// panes would show only a fraction of itself. Multiplex inside the command.
+	Command string `json:"command"`
+	// Env is added to the inherited environment for Command.
+	Env map[string]string `json:"env,omitempty"`
+	// Checks are the readiness lamps, polled together until all pass.
+	Checks []DevCheck `json:"checks,omitempty"`
+	// OpenURL is opened once every check passes. Empty opens nothing.
+	OpenURL string `json:"open_url,omitempty"`
+	// OpenCommand opens OpenURL, which is appended as the final argument. Empty
+	// picks a platform default.
+	OpenCommand []string `json:"open_command,omitempty"`
+	// ReadyTimeoutSeconds bounds the wait for the checks. Zero means 180.
+	ReadyTimeoutSeconds int `json:"ready_timeout_seconds,omitempty"`
+}
+
+// DevCheck is one readiness lamp.
+type DevCheck struct {
+	// Name labels the lamp.
+	Name string `json:"name"`
+	// Type is "tcp" or "http".
+	Type string `json:"type"`
+	// Target is host:port for tcp, a URL for http.
+	Target string `json:"target"`
+	// ExpectStatus, for http, is the status code that counts as healthy. Zero
+	// accepts any response at all, which is the right bar for "is it listening":
+	// a 401 or a 404 proves a server is answering as well as a 200 does.
+	ExpectStatus int `json:"expect_status,omitempty"`
+	// OwnCwd requires the process holding the port to be running inside the
+	// session's worktree. Without it a server left over from ANOTHER worktree
+	// answers on the same port and every lamp goes green while the code being
+	// served is the wrong branch -- the exact confusion switching exists to end.
+	// Only meaningful for a port this stack owns; never for a shared service.
+	OwnCwd bool `json:"own_cwd,omitempty"`
+	// StartCommand is run once, before polling, when the check is already failing
+	// as the stack starts. For a shared service the stack needs but does not own,
+	// such as a system Redis.
+	StartCommand string `json:"start_command,omitempty"`
+}
+
+// DefaultReadyTimeout is how long the stack has to bring every check up.
+const DefaultReadyTimeout = 180
+
+// ReadyTimeoutSecs resolves the configured timeout, applying the default.
+func (d *DevConfig) ReadyTimeoutSecs() int {
+	if d == nil || d.ReadyTimeoutSeconds <= 0 {
+		return DefaultReadyTimeout
+	}
+	return d.ReadyTimeoutSeconds
 }
 
 // CIStatusEnabled reports whether the GitHub CI status badge should be shown.

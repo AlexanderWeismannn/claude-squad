@@ -4,16 +4,22 @@ import (
 	"adroit/config"
 	"adroit/log"
 	"adroit/session"
+	"adroit/session/dev"
 	"adroit/theme"
 	"adroit/ui"
 	"adroit/ui/overlay"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
+	"strings"
 	"testing"
 
 	"github.com/charmbracelet/bubbles/spinner"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -602,4 +608,318 @@ func TestTitleForRepo(t *testing.T) {
 	// is the tmux session name and an empty one cannot be created.
 	require.Equal(t, "repo", titleForRepo("/", nil))
 	require.NotEmpty(t, titleForRepo(".", nil))
+}
+
+// fakeInstanceStorage is an in-memory config.InstanceStorage, so a test can
+// exercise storage.DeleteInstance without touching the user's real state file.
+type fakeInstanceStorage struct {
+	instances json.RawMessage
+}
+
+func (f *fakeInstanceStorage) SaveInstances(instancesJSON json.RawMessage) error {
+	f.instances = instancesJSON
+	return nil
+}
+
+func (f *fakeInstanceStorage) GetInstances() json.RawMessage {
+	if f.instances == nil {
+		return json.RawMessage("[]")
+	}
+	return f.instances
+}
+
+func (f *fakeInstanceStorage) DeleteAllInstances() error {
+	f.instances = json.RawMessage("[]")
+	return nil
+}
+
+// TestConfirmedActionMessageReachesUpdateLoop pins the delivery of a confirmed
+// action's message. The overlay's OnConfirm callback returns nothing, so the
+// message has to be parked on the model and handed back as a command on the way
+// out of stateConfirm. Drop that and every confirmed action fails silently: a
+// kill refused because its branch is checked out, or a push that could not
+// commit, is indistinguishable from one that worked.
+func TestConfirmedActionMessageReachesUpdateLoop(t *testing.T) {
+	newHomeForConfirm := func() *home {
+		spin := spinner.New(spinner.WithSpinner(spinner.MiniDot))
+		return &home{
+			ctx:       context.Background(),
+			state:     stateDefault,
+			appConfig: config.DefaultConfig(),
+			menu:      ui.NewMenu(),
+			errBox:    ui.NewErrBox(),
+			list:      ui.NewList(&spin, false),
+		}
+	}
+
+	t.Run("confirming delivers the action's message", func(t *testing.T) {
+		h := newHomeForConfirm()
+		actionErr := fmt.Errorf("instance test-session is currently checked out")
+
+		h.confirmAction("[!] Kill session 'test-session'?", func() tea.Msg { return actionErr })
+		require.Equal(t, stateConfirm, h.state)
+
+		_, cmd := h.handleKeyPress(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+		require.NotNil(t, cmd, "a confirmed action's message must reach the update loop")
+		assert.Equal(t, actionErr, cmd())
+
+		assert.Equal(t, stateDefault, h.state)
+		assert.Nil(t, h.confirmedActionMsg, "the message must not be delivered twice")
+	})
+
+	t.Run("cancelling runs nothing and delivers nothing", func(t *testing.T) {
+		h := newHomeForConfirm()
+		called := false
+
+		h.confirmAction("[!] Kill session 'test-session'?", func() tea.Msg {
+			called = true
+			return fmt.Errorf("should never run")
+		})
+
+		_, cmd := h.handleKeyPress(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}})
+		assert.False(t, called)
+		assert.Nil(t, cmd)
+		assert.Nil(t, h.confirmedActionMsg)
+	})
+}
+
+// TestKillNoWorktreeSession pins that a session running in the repository itself
+// can be killed. It has no worktree, so the branch-checked-out check cannot run
+// against one: asking for the worktree returns an error, and returning that
+// error aborts the kill before the list and storage are touched -- leaving the
+// session on screen, and still in state.json after a restart.
+func TestKillNoWorktreeSession(t *testing.T) {
+	// A title of its own, since killing it runs tmux kill-session against it.
+	const title = "kill-no-worktree-test"
+
+	storageState := &fakeInstanceStorage{
+		instances: json.RawMessage(fmt.Sprintf(
+			`[{"title":%q,"path":%q,"branch":"","status":%d,"no_worktree":true,"program":"claude"}]`,
+			title, t.TempDir(), session.Paused)),
+	}
+	storage, err := session.NewStorage(storageState)
+	require.NoError(t, err)
+
+	spin := spinner.New(spinner.WithSpinner(spinner.MiniDot))
+	list := ui.NewList(&spin, false)
+
+	// Built from stored data rather than NewInstance, and Paused, so that it is
+	// started (without a tmux session having to exist) and carries no worktree.
+	// Both matter: an unstarted instance would be refused by GetGitWorktree for
+	// the wrong reason, and the test would pass without pinning the guard.
+	instance, err := session.FromInstanceData(session.InstanceData{
+		Title:      title,
+		Path:       t.TempDir(),
+		Status:     session.Paused,
+		NoWorktree: true,
+		Program:    "claude",
+	})
+	require.NoError(t, err)
+	require.True(t, instance.Started())
+	require.True(t, instance.NoWorktree())
+	_, worktreeErr := instance.GetGitWorktree()
+	require.Error(t, worktreeErr, "the kill path must not depend on this succeeding")
+	_ = list.AddInstance(instance)
+	list.SetSelectedInstance(0)
+
+	h := &home{
+		ctx:       context.Background(),
+		state:     stateDefault,
+		appConfig: config.DefaultConfig(),
+		menu:      ui.NewMenu(),
+		errBox:    ui.NewErrBox(),
+		list:      list,
+		storage:   storage,
+		devStack:  dev.New(nil),
+		tabbedWindow: ui.NewTabbedWindow(
+			ui.NewPreviewPane(), ui.NewDiffPane(), ui.NewTerminalPane(), ui.NewRunPane(dev.New(nil))),
+	}
+
+	// The first press only highlights the menu entry and re-sends the key; the
+	// second is the one that reaches the KeyKill handler.
+	killKey := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'D'}}
+	_, _ = h.handleKeyPress(killKey)
+	_, _ = h.handleKeyPress(killKey)
+	require.Equal(t, stateConfirm, h.state)
+
+	_, cmd := h.handleKeyPress(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	require.NotNil(t, cmd)
+
+	msg := cmd()
+	if err, ok := msg.(error); ok {
+		t.Fatalf("killing a worktree-less session returned an error: %v", err)
+	}
+	assert.IsType(t, instanceChangedMsg{}, msg)
+
+	assert.Equal(t, 0, h.list.NumInstances(), "the session must be gone from the list")
+	assert.NotContains(t, string(storageState.GetInstances()), title,
+		"the session must be gone from storage, or it returns on restart")
+}
+
+// fakeAppState records what the app persists about the dev stack.
+type fakeAppState struct {
+	helpSeen  uint32
+	devStack  string
+	devWrites int
+}
+
+func (f *fakeAppState) GetHelpScreensSeen() uint32         { return f.helpSeen }
+func (f *fakeAppState) SetHelpScreensSeen(s uint32) error  { f.helpSeen = s; return nil }
+func (f *fakeAppState) GetDevStackInstance() string        { return f.devStack }
+func (f *fakeAppState) SetDevStackInstance(t string) error { f.devStack = t; f.devWrites++; return nil }
+
+func newDevStackHome(t *testing.T, stack *dev.Stack, state *fakeAppState) *home {
+	t.Helper()
+	spin := spinner.New(spinner.WithSpinner(spinner.MiniDot))
+	return &home{
+		ctx:       context.Background(),
+		state:     stateDefault,
+		appConfig: config.DefaultConfig(),
+		menu:      ui.NewMenu(),
+		errBox:    ui.NewErrBox(),
+		list:      ui.NewList(&spin, false),
+		appState:  state,
+		devStack:  stack,
+		tabbedWindow: ui.NewTabbedWindow(
+			ui.NewPreviewPane(), ui.NewDiffPane(), ui.NewTerminalPane(), ui.NewRunPane(stack)),
+	}
+}
+
+// Pressing the stop key with nothing running must do nothing at all -- in
+// particular it must not clear a record that is not there to clear, which is
+// what the next run adopts a still-live stack from.
+func TestStopDevStackIsANoOpWhenNothingIsRunning(t *testing.T) {
+	state := &fakeAppState{devStack: "left-over"}
+	h := newDevStackHome(t, dev.New(nil), state)
+
+	require.Nil(t, h.stopDevStack())
+	require.Equal(t, 0, state.devWrites, "no stack was running; nothing should have been written")
+	require.Equal(t, "left-over", state.devStack)
+}
+
+// A failed start must not leave a record behind: the next run adopts by that
+// title and would find a stack that never existed.
+func TestAFailedStartClearsTheRecordedSession(t *testing.T) {
+	state := &fakeAppState{}
+	h := newDevStackHome(t, dev.New(nil), state)
+	state.devStack = "TASK-1"
+
+	_, cmd := h.Update(devStackStartedMsg{title: "TASK-1", err: errors.New("boom")})
+	require.NotNil(t, cmd)
+	require.Equal(t, "", state.devStack, "a failed start must clear the record")
+}
+
+// The composed view has to be exactly the height it was given. View pads a blank
+// row above each of the list and the preview, and that row was unbudgeted, so
+// every frame came out one row taller than the terminal and the whole thing
+// scrolled by one on each redraw.
+func TestTheViewIsExactlyTheTerminalHeight(t *testing.T) {
+	for _, size := range [][2]int{{150, 24}, {150, 30}, {150, 40}, {110, 30}, {90, 26}} {
+		h := newSizedHome(t, size[0], size[1])
+		lines := strings.Split(h.View(), "\n")
+		require.Len(t, lines, size[1], "%dx%d", size[0], size[1])
+		for i, line := range lines {
+			require.LessOrEqual(t, lipgloss.Width(line), size[0],
+				"%dx%d row %d overruns the terminal", size[0], size[1], i)
+		}
+	}
+}
+
+// While a name is being typed the row owns every printable key. Most letters are
+// also shortcuts -- n, r, t, d, x, p, c, g, o -- so without this, typing
+// "post-ai-svg" highlighted a different menu entry on nearly every keystroke and
+// re-sent each one through the update loop to get it delivered.
+func TestNamingKeystrokesAreNotStolenByTheMenu(t *testing.T) {
+	h := newSizedHome(t, 150, 40)
+	press := func(r rune) { _, _ = h.handleKeyPress(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}}) }
+	press('n')
+	press('n') // the first press only highlights the menu entry and re-sends
+
+	const name = "post-ai-svg" // p, o, t, and n are all shortcuts
+	for _, r := range name {
+		press(r)
+	}
+
+	instances := h.list.GetInstances()
+	require.Equal(t, name, instances[len(instances)-1].Title,
+		"a keystroke was intercepted instead of reaching the name")
+}
+
+func newSizedHome(t *testing.T, w, hgt int) *home {
+	t.Helper()
+	spin := spinner.New(spinner.WithSpinner(spinner.MiniDot))
+	stack := dev.New(nil)
+	h := &home{
+		ctx: context.Background(), state: stateDefault, appConfig: config.DefaultConfig(),
+		menu: ui.NewMenu(), errBox: ui.NewErrBox(), spinner: spin, devStack: stack,
+		tabbedWindow: ui.NewTabbedWindow(
+			ui.NewPreviewPane(), ui.NewDiffPane(), ui.NewTerminalPane(), ui.NewRunPane(stack)),
+	}
+	h.list = ui.NewList(&h.spinner, false)
+	repo := t.TempDir()
+	for i := 0; i < 4; i++ {
+		inst, err := session.FromInstanceData(session.InstanceData{
+			Title: fmt.Sprintf("TASK-57%02d-session", i), Path: repo,
+			Status: session.Paused, Program: "claude", NoWorktree: true})
+		require.NoError(t, err)
+		h.list.AddInstance(inst)()
+	}
+	h.updateHandleWindowSizeEvent(tea.WindowSizeMsg{Width: w, Height: hgt})
+	return h
+}
+
+// fakeTmuxExec records the tmux commands the reaper issues.
+type fakeTmuxExec struct {
+	sessions []string
+	killed   []string
+}
+
+func (f *fakeTmuxExec) Run(c *exec.Cmd) error {
+	if len(c.Args) >= 4 && c.Args[1] == "kill-session" {
+		f.killed = append(f.killed, strings.TrimPrefix(c.Args[3], "="))
+	}
+	return nil
+}
+func (f *fakeTmuxExec) Output(c *exec.Cmd) ([]byte, error) {
+	return []byte(strings.Join(f.sessions, "\n")), nil
+}
+func (f *fakeTmuxExec) Start(*exec.Cmd) error { return nil }
+func (f *fakeTmuxExec) Wait(*exec.Cmd) error  { return nil }
+
+// A Terminal-tab shell outlives the process that made it, and nothing used to
+// look at the ones left behind: they accumulated for as long as the tmux server
+// lived. Seven were found on this machine, for sessions killed days earlier.
+func TestOrphanedTerminalsAreReapedAtStartup(t *testing.T) {
+	live := []string{"post-ai-svg", "TASK-5635-UI"}
+	instances := make([]*session.Instance, 0, len(live))
+	for _, title := range live {
+		inst, err := session.FromInstanceData(session.InstanceData{
+			Title: title, Path: t.TempDir(), Status: session.Paused, Program: "claude", NoWorktree: true})
+		require.NoError(t, err)
+		instances = append(instances, inst)
+	}
+
+	fake := &fakeTmuxExec{sessions: []string{
+		"adroit_term_post-ai-svg",    // live: keep
+		"adroit_term_TASK-5635-UI",   // live: keep
+		"adroit_term_TASK-5719-gone", // orphan: reap
+		"adroit_term_TASK-5632-gone", // orphan: reap
+		"adroit_post-ai-svg",         // an agent's own session: never touched
+		"adroit_TASK-5719-gone",      // an agent whose instance is gone: still not ours to kill
+		"adroit_dev",                 // the dev stack: not a terminal
+		"main",                       // not ours at all
+	}}
+
+	reapOrphanedTerminalsWith(fake, instances)
+
+	require.ElementsMatch(t, []string{"adroit_term_TASK-5719-gone", "adroit_term_TASK-5632-gone"}, fake.killed)
+}
+
+// An agent session carries a live conversation, and a session missing from the
+// list is not proof its work is finished -- pausing and resuming rely on it
+// still being there.
+func TestReapingNeverTouchesAnAgentSession(t *testing.T) {
+	fake := &fakeTmuxExec{sessions: []string{"adroit_TASK-5719-gone", "adroit_dev", "main"}}
+	reapOrphanedTerminalsWith(fake, nil)
+	require.Empty(t, fake.killed)
 }

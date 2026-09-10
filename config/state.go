@@ -29,6 +29,11 @@ type AppState interface {
 	GetHelpScreensSeen() uint32
 	// SetHelpScreensSeen updates the bitmask of seen help screens
 	SetHelpScreensSeen(seen uint32) error
+	// GetDevStackInstance returns the title of the session the dev stack was
+	// last pointed at
+	GetDevStackInstance() string
+	// SetDevStackInstance records the session the dev stack is pointed at
+	SetDevStackInstance(title string) error
 }
 
 // StateManager combines instance storage and app state management
@@ -43,6 +48,11 @@ type State struct {
 	HelpScreensSeen uint32 `json:"help_screens_seen"`
 	// Instances stores the serialized instance data as raw JSON
 	InstancesData json.RawMessage `json:"instances"`
+	// DevStackInstance is the session title the development stack was last
+	// pointed at. The stack runs in a tmux session that outlives this process,
+	// so without a record of WHICH session it belongs to, a restarted Adroit
+	// finds a stack holding the ports and no way to say whose it is.
+	DevStackInstance string `json:"dev_stack_instance,omitempty"`
 }
 
 // DefaultState returns the default state
@@ -135,5 +145,17 @@ func (s *State) GetHelpScreensSeen() uint32 {
 // SetHelpScreensSeen updates the bitmask of seen help screens
 func (s *State) SetHelpScreensSeen(seen uint32) error {
 	s.HelpScreensSeen = seen
+	return SaveState(s)
+}
+
+// GetDevStackInstance returns the session title the dev stack is pointed at.
+func (s *State) GetDevStackInstance() string {
+	return s.DevStackInstance
+}
+
+// SetDevStackInstance records the session the dev stack is pointed at. An empty
+// title means no stack is running.
+func (s *State) SetDevStackInstance(title string) error {
+	s.DevStackInstance = title
 	return SaveState(s)
 }

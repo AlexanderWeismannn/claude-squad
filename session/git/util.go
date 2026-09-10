@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"regexp"
 	"strings"
+	"time"
 )
 
 // sanitizeBranchName transforms an arbitrary string into a Git branch name friendly string.
@@ -66,6 +67,24 @@ func IsGitRepo(path string) bool {
 // recorded name then refers to something that may not exist any more.
 //
 // Returns an error on a detached HEAD, where there is no branch to name.
+// HeadCommitTime returns the commit time of a worktree's HEAD.
+//
+// Read locally rather than from the pull request, because the alternative --
+// asking gh for the PR's commits -- more than doubles the size of the response
+// for a branch of any length, for one timestamp.
+func HeadCommitTime(path string) (time.Time, error) {
+	cmd := exec.Command("git", "-C", path, "log", "-1", "--format=%cI")
+	out, err := cmd.Output()
+	if err != nil {
+		return time.Time{}, fmt.Errorf("failed to read HEAD commit time at %s: %w", path, err)
+	}
+	when, err := time.Parse(time.RFC3339, strings.TrimSpace(string(out)))
+	if err != nil {
+		return time.Time{}, fmt.Errorf("failed to parse HEAD commit time at %s: %w", path, err)
+	}
+	return when, nil
+}
+
 func CurrentBranch(path string) (string, error) {
 	cmd := exec.Command("git", "-C", path, "rev-parse", "--abbrev-ref", "HEAD")
 	out, err := cmd.Output()

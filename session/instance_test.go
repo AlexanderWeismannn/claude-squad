@@ -169,21 +169,121 @@ func TestNoWorktreeSurvivesSerialization(t *testing.T) {
 	}
 }
 
-// Pause commits the worktree and removes it; Resume rebuilds it. Both would be
-// acting on the user's own checkout here, so both refuse rather than panic on
-// the nil worktree.
-func TestNoWorktreeSessionRefusesPauseAndResume(t *testing.T) {
-	inst, err := NewInstance(InstanceOptions{Title: "scratch", Path: ".", Program: "echo", NoWorktree: true})
-	if err != nil {
-		t.Fatalf("NewInstance: %v", err)
-	}
-	inst.started = true
+// recordingPtyFactory records the commands it is asked to start, and reports the
+// tmux session as existing once new-session has run.
+type recordingPtyFactory struct {
+	t       *testing.T
+	cmds    []string
+	created bool
+}
 
-	if err := inst.Pause(); err == nil {
-		t.Error("Pause should refuse a worktree-less session")
+func (p *recordingPtyFactory) Start(cmd *exec.Cmd) (*os.File, error) {
+	p.cmds = append(p.cmds, cmd.String())
+	if strings.Contains(cmd.String(), "new-session") {
+		p.created = true
 	}
-	inst.SetStatus(Paused)
-	if err := inst.Resume(); err == nil {
-		t.Error("Resume should refuse a worktree-less session")
+	return os.OpenFile(filepath.Join(p.t.TempDir(), "pty"), os.O_CREATE|os.O_RDWR, 0644)
+}
+
+func (p *recordingPtyFactory) Close() {}
+
+// Pause commits the worktree and removes it, so it refuses a worktree-less
+// session: there is nothing of the session's own to pause, and the alternative
+// is committing and removing the user's own checkout.
+//
+// Resume is the asymmetric half. Such a session never reaches Paused by the
+// user's hand -- it gets there only when Start could not restore its tmux
+// session (a reboot, a crash, `tmux kill-server`) -- and resuming it is exactly
+// one thing: put a session back in the repository. Refusing there left the row
+// permanently dead: not attachable, not resumable, only killable.
+func TestNoWorktreeSessionRefusesPauseButResumes(t *testing.T) {
+	newPausedRepoSession := func(t *testing.T, repo string) (*Instance, *recordingPtyFactory) {
+		ptyFactory := &recordingPtyFactory{t: t}
+		cmdExec := cmd_test.MockCmdExec{
+			RunFunc: func(cmd *exec.Cmd) error {
+				if strings.Contains(cmd.String(), "has-session") && !ptyFactory.created {
+					return fmt.Errorf("can't find session")
+				}
+				return nil
+			},
+		}
+
+		inst, err := NewInstance(InstanceOptions{
+			Title: "scratch", Path: repo, Program: "echo", NoWorktree: true,
+		})
+		require.NoError(t, err)
+		inst.SetTmuxSession(tmux.NewTmuxSessionWithDeps("scratch", "echo", ptyFactory, cmdExec))
+		inst.started = true
+		inst.SetStatus(Paused)
+		return inst, ptyFactory
 	}
+
+	t.Run("pause is refused", func(t *testing.T) {
+		inst, err := NewInstance(InstanceOptions{
+			Title: "scratch", Path: ".", Program: "echo", NoWorktree: true,
+		})
+		require.NoError(t, err)
+		inst.started = true
+
+		require.Error(t, inst.Pause(), "Pause should refuse a worktree-less session")
+	})
+
+	t.Run("resume starts a session in the repository itself", func(t *testing.T) {
+		repo := t.TempDir()
+		inst, ptyFactory := newPausedRepoSession(t, repo)
+
+		require.NoError(t, inst.Resume())
+		require.Equal(t, Running, inst.Status)
+		require.NotEmpty(t, ptyFactory.cmds)
+		require.Contains(t, ptyFactory.cmds[0], "new-session")
+		require.Contains(t, ptyFactory.cmds[0], repo,
+			"the session runs in the repository, not in a worktree")
+	})
+
+	t.Run("resume reattaches when the session is somehow still there", func(t *testing.T) {
+		inst, ptyFactory := newPausedRepoSession(t, t.TempDir())
+		// Start refuses a duplicate name, so reattaching is the only thing that works.
+		ptyFactory.created = true
+
+		require.NoError(t, inst.Resume())
+		require.Equal(t, Running, inst.Status)
+		require.Len(t, ptyFactory.cmds, 1)
+		require.Contains(t, ptyFactory.cmds[0], "attach-session")
+	})
+}
+
+// The just-finished mark has to be stamped on the transition into idle and
+// nowhere else. The metadata tick calls SetActivity twice a second, so a stamp
+// taken every time the session is merely idle would keep resetting the window and
+// the mark would never expire.
+func TestSetActivityStampsOnlyTheTransitionToIdle(t *testing.T) {
+	inst := &Instance{}
+
+	// Idle from the start is a session that has never worked, and has nothing to
+	// announce.
+	inst.SetActivity(ActivityIdle, 0)
+	require.True(t, inst.DoneAt().IsZero())
+
+	inst.SetActivity(ActivityWorking, 0)
+	require.True(t, inst.DoneAt().IsZero())
+
+	inst.SetActivity(ActivityIdle, 0)
+	stamped := inst.DoneAt()
+	require.False(t, stamped.IsZero())
+
+	// Idle again on the next tick is the same finish, not a new one.
+	inst.SetActivity(ActivityIdle, 0)
+	require.Equal(t, stamped, inst.DoneAt())
+
+	// Busy again clears it: a session given more work must not still be
+	// announcing the end of the last turn.
+	inst.SetActivity(ActivityShell, 2)
+	require.True(t, inst.DoneAt().IsZero())
+	require.Equal(t, 2, inst.GetBackgroundShells())
+	require.Equal(t, ActivityShell, inst.GetActivity())
+
+	inst.SetActivity(ActivityIdle, 0)
+	require.False(t, inst.DoneAt().IsZero())
+	inst.Acknowledge()
+	require.True(t, inst.DoneAt().IsZero())
 }

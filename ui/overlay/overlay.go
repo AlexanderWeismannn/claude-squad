@@ -123,9 +123,16 @@ func PlaceOverlay(
 		return fg // Return foreground if it's larger than background
 	}
 
-	// Clamp coordinates to ensure foreground fits within background
-	placeX = clamp(placeX, 0, bgWidth-fgWidth)
-	placeY = clamp(placeY, 0, bgHeight-fgHeight)
+	// Clamp coordinates to ensure foreground fits within background.
+	//
+	// The lower bound of 0 is what matters when the overlay is TALLER than the
+	// screen: centring it puts its origin above the top, and the rows that fall
+	// off are its first ones -- the title, which is the part that says what you
+	// are looking at. Anchored at the top instead, an overlong overlay loses its
+	// tail, which is recoverable by making the window taller; a lost header just
+	// looks broken.
+	placeX = clamp(placeX, 0, max(0, bgWidth-fgWidth))
+	placeY = clamp(placeY, 0, max(0, bgHeight-fgHeight))
 
 	// Apply whitespace options
 	ws := &whitespace{}

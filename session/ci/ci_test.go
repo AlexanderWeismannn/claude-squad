@@ -3,6 +3,9 @@ package ci
 import (
 	"encoding/json"
 	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestClassify(t *testing.T) {
@@ -246,4 +249,80 @@ func TestFetchDecodesPRLevelFacts(t *testing.T) {
 	if status.Review != ReviewChangesRequested {
 		t.Errorf("Review = %v, want ReviewChangesRequested", status.Review)
 	}
+}
+
+func review(state string, at time.Time) reviewEntry {
+	return reviewEntry{State: state, SubmittedAt: at}
+}
+func comment(at time.Time) commentEntry { return commentEntry{CreatedAt: at} }
+
+// An approval is not feedback. It already has its own marker, and counting it
+// would light the comment marker on every approved pull request -- which is most
+// of them, making the marker mean nothing.
+func TestAnApprovalIsNotCountedAsFeedback(t *testing.T) {
+	now := time.Now()
+	v := prView{LatestReviews: []reviewEntry{review("APPROVED", now)}}
+
+	_, any := v.lastRemark()
+	require.False(t, any, "an approval on its own is not a remark")
+	require.Equal(t, FeedbackNone, feedbackState(v, now.Add(-time.Hour)))
+}
+
+// The case the whole thing exists for: GitHub's reviewDecision only moves on an
+// approval or a request for changes, so a review submitted as COMMENTED -- what
+// every review bot does -- leaves it empty and the pull request looks untouched.
+func TestACommentedReviewCountsEvenThoughReviewDecisionIsEmpty(t *testing.T) {
+	pushed := time.Now().Add(-time.Hour)
+	v := prView{
+		ReviewDecision: "",
+		LatestReviews:  []reviewEntry{review("COMMENTED", pushed.Add(time.Minute))},
+	}
+
+	require.Equal(t, ReviewNone, reviewState(v.ReviewDecision), "precondition: GitHub says nothing")
+	require.Equal(t, FeedbackOutstanding, feedbackState(v, pushed))
+}
+
+func TestFeedbackIsDatedAgainstTheBranchHead(t *testing.T) {
+	pushed := time.Now().Add(-time.Hour)
+
+	cases := []struct {
+		name string
+		view prView
+		head time.Time
+		want Feedback
+	}{
+		{"nothing said", prView{}, pushed, FeedbackNone},
+		{"a comment after the push", prView{Comments: []commentEntry{comment(pushed.Add(time.Minute))}}, pushed, FeedbackOutstanding},
+		{"a comment before the push", prView{Comments: []commentEntry{comment(pushed.Add(-time.Minute))}}, pushed, FeedbackAddressed},
+		{"changes requested after the push",
+			prView{LatestReviews: []reviewEntry{review("CHANGES_REQUESTED", pushed.Add(time.Minute))}}, pushed, FeedbackOutstanding},
+		// Approved later, but the earlier remark still predates the push.
+		{"an approval does not hide an older remark",
+			prView{LatestReviews: []reviewEntry{
+				review("COMMENTED", pushed.Add(-time.Hour)),
+				review("APPROVED", pushed.Add(time.Minute)),
+			}}, pushed, FeedbackAddressed},
+		// Claiming feedback is unanswered is a stronger statement than an
+		// unreadable worktree supports.
+		{"an unknown head reports presence, not urgency",
+			prView{Comments: []commentEntry{comment(pushed)}}, time.Time{}, FeedbackAddressed},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			require.Equal(t, c.want, feedbackState(c.view, c.head))
+		})
+	}
+}
+
+// The most recent remark decides, wherever it came from.
+func TestLastRemarkTakesTheLatestAcrossReviewsAndComments(t *testing.T) {
+	base := time.Now().Add(-time.Hour)
+	v := prView{
+		LatestReviews: []reviewEntry{review("COMMENTED", base.Add(time.Minute))},
+		Comments:      []commentEntry{comment(base), comment(base.Add(10 * time.Minute))},
+	}
+	last, any := v.lastRemark()
+	require.True(t, any)
+	require.Equal(t, base.Add(10*time.Minute), last)
 }

@@ -4,11 +4,13 @@ import (
 	"adroit/log"
 	"adroit/session"
 	"adroit/session/ci"
+	"adroit/session/dev"
 	"adroit/theme"
 	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/bubbles/spinner"
 	"github.com/charmbracelet/lipgloss"
@@ -17,6 +19,25 @@ import (
 
 const readyIcon = "● "
 const pausedIcon = "⏸ "
+
+// doneChip is the mark a session wears for the few seconds after it finishes.
+//
+// It fills its background rather than brightening its text. theme.Success is a
+// mid green in both the light and dark default palettes -- deliberately, since it
+// also carries added lines and passing builds -- and a foreground bright enough
+// to read as "just finished" against one theme's paper is illegible against
+// another's. Reverse video is vibrant on every palette there is, and needs no
+// new role.
+const doneChip = " ✓ done "
+
+// doneChipWindow is how long that mark lasts: long enough to catch on your way
+// back to the terminal, short enough that a list left alone settles back to dots
+// instead of becoming a wall of chips.
+const doneChipWindow = 15 * time.Second
+
+// spinnerLegendFrame is one frame of the animation, for the legend, which has no
+// tick of its own to advance it.
+const spinnerLegendFrame = "⠹"
 
 // CI badge icons. The verdict is a glyph so it reads at a glance, and the colour
 // carries the same information again for anyone scanning the column rather than
@@ -48,6 +69,10 @@ const (
 	ciConflictIcon = "!"
 	ciChangesIcon  = "✎"
 	ciApprovedIcon = "★"
+	// ciCommentIcon marks review or conversation remarks. A quotation ornament:
+	// it has to share no shape with the ticks, circles and diamonds beside it,
+	// which is what lets the row be read by silhouette rather than by colour.
+	ciCommentIcon = "❞"
 )
 
 var readyStyle, addedLinesStyle, removedLinesStyle lipgloss.Style
@@ -62,6 +87,18 @@ var ciPendingStyle lipgloss.Style
 var ciMergedStyle lipgloss.Style
 
 var pausedStyle, titleStyle, listDescStyle lipgloss.Style
+
+// workingStyle and shellStyle colour the same spinner frames differently: the
+// animation says something is still happening, and the hue says which something
+// -- the agent thinking, or a shell it has left running behind it.
+//
+// theme.Accent for the agent, so a working row belongs to the interface's own
+// colour; theme.Warning for the shell, which it shares with a build still
+// running, and means the same thing here.
+var workingStyle, shellStyle lipgloss.Style
+
+// doneChipStyle is reverse video by design -- see doneChip.
+var doneChipStyle lipgloss.Style
 
 // The selected row's colours are their own pair of roles rather than a shade of
 // the accent: they have to contrast with each other, which no single hue can
@@ -89,6 +126,13 @@ func applyListTheme() {
 	ciPendingStyle = lipgloss.NewStyle().Foreground(theme.Color(theme.Warning))
 	ciMergedStyle = lipgloss.NewStyle().Foreground(theme.Color(theme.Special))
 	pausedStyle = lipgloss.NewStyle().Foreground(theme.Color(theme.Muted))
+	workingStyle = lipgloss.NewStyle().Foreground(theme.Color(theme.Accent))
+	shellStyle = lipgloss.NewStyle().Foreground(theme.Color(theme.Warning))
+	doneChipStyle = lipgloss.NewStyle().
+		Background(theme.Color(theme.Success)).
+		Foreground(theme.Color(theme.AccentText)).
+		Bold(true)
+	namingPlaceholderStyle = lipgloss.NewStyle().Foreground(theme.Color(theme.Muted)).Italic(true)
 
 	titleStyle = lipgloss.NewStyle().
 		Padding(1, 1, 0, 1).
@@ -129,6 +173,14 @@ type List struct {
 	selectedIdx   int
 	height, width int
 	renderer      *InstanceRenderer
+	// firstVisible is the topmost session drawn. Held rather than derived each
+	// render so the list does not jump under the cursor: it moves only as far as
+	// it must to keep the selection on screen.
+	firstVisible int
+	// naming is set while a new session's name is being typed, and branchPreview
+	// is the branch that name would create.
+	naming        bool
+	branchPreview string
 	autoyes       bool
 
 	// map of repo name to number of instances using it. Used to display the repo name only if there are
@@ -168,14 +220,55 @@ func (l *List) SetSessionPreviewSize(width, height int) (err error) {
 	return
 }
 
+// SetNaming marks the list as taking a new session's name, and carries the
+// branch that name would produce.
+func (l *List) SetNaming(naming bool, branchPreview string) {
+	l.naming = naming
+	l.branchPreview = branchPreview
+	l.renderer.naming = naming
+	l.renderer.branchPreview = branchPreview
+}
+
+// SetDevStack records which session the development stack is pointed at, and
+// how it is doing, so exactly one row carries the mark.
+func (l *List) SetDevStack(title string, state dev.LampState) {
+	l.renderer.devStackTitle = title
+	l.renderer.devStackState = state
+}
+
 func (l *List) NumInstances() int {
 	return len(l.items)
 }
 
 // InstanceRenderer handles rendering of session.Instance objects
 type InstanceRenderer struct {
+	// devStackTitle is the session the development stack runs for, and
+	// devStackState its collapsed verdict. Held here rather than on the instance
+	// because the stack is a property of the machine, not of any one session:
+	// exactly one row can carry the mark, and which row that is changes without
+	// the instances themselves changing at all.
+	devStackTitle string
+	devStackState dev.LampState
+
+	// naming and branchPreview describe the row currently being named, which is
+	// always the last one.
+	naming        bool
+	branchPreview string
+
 	spinner *spinner.Model
 	width   int
+
+	// now is the clock the just-finished window is measured against. Injectable
+	// so a test can place a row inside or outside the window without sleeping
+	// through it.
+	now func() time.Time
+}
+
+func (r *InstanceRenderer) clock() time.Time {
+	if r.now == nil {
+		return time.Now()
+	}
+	return r.now()
 }
 
 func (r *InstanceRenderer) setWidth(width int) {
@@ -183,6 +276,16 @@ func (r *InstanceRenderer) setWidth(width int) {
 }
 
 // ɹ and ɻ are other options.
+// devStackIcon marks the one session the development stack is pointed at. A
+// triangle, sharing no shape with the circles, diamonds and checks beside it --
+// at a glance the row is read by silhouette, not colour.
+const devStackIcon = "▸"
+
+// namingCursor is the block that marks where typing lands.
+const namingCursor = "▏"
+
+var namingPlaceholderStyle lipgloss.Style
+
 const branchIcon = "Ꮧ"
 
 // repoIcon marks a session running in the repository itself rather than in a
@@ -281,10 +384,124 @@ func ciBadge(status ci.Status, bg lipgloss.TerminalColor) (plain, styled string)
 		styled += lipgloss.Style{}.Background(bg).Render(" ") +
 			markerStyle.Background(bg).Render(markerIcon)
 	}
+
+	// A second span rather than another case in prMarker, because feedback is
+	// not exclusive with the rest: a pull request is routinely approved AND
+	// still carrying remarks, and collapsing the two would hide one of them.
+	if feedbackIcon, feedbackStyle := feedbackMarker(status); feedbackIcon != "" {
+		plain += " " + feedbackIcon
+		styled += lipgloss.Style{}.Background(bg).Render(" ") +
+			feedbackStyle.Background(bg).Render(feedbackIcon)
+	}
 	return plain, styled
 }
 
-func (r *InstanceRenderer) Render(i *session.Instance, idx int, selected bool, hasMultipleRepos bool) string {
+// feedbackMarker reports whether anyone has left remarks, and how loudly to say
+// so. Dim once the branch has moved past them: the remark still happened, but it
+// is no longer something waiting on you.
+func feedbackMarker(status ci.Status) (icon string, style lipgloss.Style) {
+	switch status.Feedback {
+	case ci.FeedbackOutstanding:
+		return ciCommentIcon, ciPendingStyle
+	case ci.FeedbackAddressed:
+		return ciCommentIcon, pausedStyle
+	default:
+		return "", lipgloss.Style{}
+	}
+}
+
+// branchEchoesTitle reports whether a branch name says nothing the title above
+// it has not already said.
+//
+// A suffix match rather than equality, because a configured branch prefix is
+// exactly the difference between the two: session "5766-Noerr-Dynamics" gets
+// branch "TASK-5766-Noerr-Dynamics", and the "TASK-" is not news. Compared
+// without regard to case, since lower-casing is what sanitising a branch name
+// does when preserve_branch_case is off.
+func branchEchoesTitle(branch, title string) bool {
+	if branch == "" || title == "" {
+		return false
+	}
+	return strings.HasSuffix(strings.ToLower(branch), strings.ToLower(title))
+}
+
+// devBadge renders the development-stack mark for a row, and the width it costs.
+// The width is returned separately because the styled string carries ANSI codes
+// that runewidth would count as printable.
+func (r *InstanceRenderer) devBadge(i *session.Instance, bg lipgloss.TerminalColor) (string, int) {
+	if r.devStackTitle == "" || r.devStackTitle != i.Title {
+		return "", 0
+	}
+	style := ciPendingStyle
+	switch r.devStackState {
+	case dev.LampUp:
+		style = addedLinesStyle
+	case dev.LampDown:
+		style = removedLinesStyle
+	}
+	return style.Background(bg).Render(devStackIcon), runewidth.StringWidth(devStackIcon)
+}
+
+// statusMark is the glyph at the right-hand end of a row's title, and the width
+// the row has to reserve for it.
+//
+// The width comes back with the string rather than being measured by the caller,
+// because the mark is not always one glyph: the just-finished chip is a word, and
+// like the dev-stack mark it takes its room out of the title's column so that a
+// marked row stays exactly as wide as an unmarked one.
+func (r *InstanceRenderer) statusMark(i *session.Instance, beingNamed bool, bg lipgloss.TerminalColor) (string, int) {
+	// Every mark but the chip is one glyph and a trailing space, which is the
+	// width this column has always been given. Holding that constant leaves every
+	// ordinary row laid out exactly as it was.
+	const glyphWidth = 2
+
+	spin := func(style lipgloss.Style) (string, int) {
+		return style.Background(bg).Render(r.spinner.View() + " "), glyphWidth
+	}
+
+	switch {
+	// Nothing to report about a session that does not exist yet. The Ready dot it
+	// would otherwise carry belongs to the placeholder instance the name is being
+	// collected into, and says something untrue about it.
+	case beingNamed:
+		return "", glyphWidth
+	case i.Status == session.Paused:
+		return pausedStyle.Background(bg).Render(pausedIcon), glyphWidth
+	// Loading is the interface rebuilding the session, not the agent working, but
+	// it is still something in flight -- so it spins, in the accent.
+	case i.Status == session.Loading:
+		return spin(workingStyle)
+	}
+
+	switch i.GetActivity() {
+	case session.ActivityWorking:
+		return spin(workingStyle)
+	case session.ActivityShell:
+		// Animated even though the agent has stopped. Something it started is
+		// still running and it will pick the work back up by itself, so a still
+		// mark here is precisely the wrong answer -- that is the whole point of
+		// this state. Amber rather than the accent says which of the two it is.
+		return spin(shellStyle)
+	}
+
+	// Activity is only read off interfaces we can parse. For every other program
+	// the pane-content hash still drives Status, so Running there is all we know
+	// and it still means the spinner.
+	if i.Status == session.Running {
+		return spin(workingStyle)
+	}
+
+	if done := i.DoneAt(); !done.IsZero() && r.clock().Sub(done) < doneChipWindow {
+		return doneChipStyle.Render(doneChip), runewidth.StringWidth(doneChip)
+	}
+
+	if i.Status == session.Ready {
+		return readyStyle.Background(bg).Render(readyIcon), glyphWidth
+	}
+	return "", glyphWidth
+}
+
+func (r *InstanceRenderer) Render(i *session.Instance, idx int, selected bool, hasMultipleRepos bool, isLast bool) string {
 	prefix := fmt.Sprintf(" %d. ", idx)
 	if idx >= 10 {
 		prefix = prefix[:len(prefix)-1]
@@ -296,28 +513,46 @@ func (r *InstanceRenderer) Render(i *session.Instance, idx int, selected bool, h
 		descS = listDescStyle
 	}
 
-	// add spinner next to title if it's running
-	var join string
-	switch i.Status {
-	case session.Running, session.Loading:
-		join = fmt.Sprintf("%s ", r.spinner.View())
-	case session.Ready:
-		join = readyStyle.Render(readyIcon)
-	case session.Paused:
-		join = pausedStyle.Render(pausedIcon)
-	default:
+	beingNamed := r.naming && isLast
+	join, joinWidth := r.statusMark(i, beingNamed, titleS.GetBackground())
+
+	// A session being named has to look like it is being named.
+	//
+	// It used to render as a bare number and an empty branch glyph: you typed
+	// into a row that showed nothing back, with the footer as the only sign
+	// anything was happening. A cursor says where the text is going, and the
+	// placeholder says what is wanted.
+	titleText := i.Title
+	if beingNamed {
+		if titleText == "" {
+			titleText = namingPlaceholderStyle.Render("name this session") + namingCursor
+		} else {
+			titleText += namingCursor
+		}
 	}
 
 	// Cut the title if it's too long
-	titleText := i.Title
-	widthAvail := r.width - 3 - runewidth.StringWidth(prefix) - 1
+	_, devMarkBudget := r.devBadge(i, titleS.GetBackground())
+	widthAvail := r.width - 1 - joinWidth - devMarkBudget - runewidth.StringWidth(prefix) - 1
 	if widthAvail > 0 && runewidth.StringWidth(titleText) > widthAvail {
 		titleText = runewidth.Truncate(titleText, widthAvail-3, "...")
 	}
+	// The stack mark takes its width out of the title's column rather than adding
+	// to the row, so a marked row stays exactly as wide as an unmarked one.
+	devMark, devMarkWidth := r.devBadge(i, titleS.GetBackground())
+	// The separator has to carry the row's background like the segments either
+	// side of it do. Each of those is rendered with its own style, and lipgloss
+	// closes every style with a reset, so a plain " " joined between two of them
+	// falls back to the terminal's own background -- a dark notch punched through
+	// the middle of a selected row's bar. Invisible until something is drawn on
+	// both sides of it, which is why it surfaced only once the status mark started
+	// setting a background of its own.
+	gap := lipgloss.NewStyle().Background(titleS.GetBackground()).Render(" ")
 	title := titleS.Render(lipgloss.JoinHorizontal(
 		lipgloss.Left,
-		lipgloss.Place(r.width-3, 1, lipgloss.Left, lipgloss.Center, fmt.Sprintf("%s %s", prefix, titleText)),
-		" ",
+		lipgloss.Place(r.width-1-joinWidth-devMarkWidth, 1, lipgloss.Left, lipgloss.Center, fmt.Sprintf("%s %s", prefix, titleText)),
+		devMark,
+		gap,
 		join,
 	))
 
@@ -368,10 +603,33 @@ func (r *InstanceRenderer) Render(i *session.Instance, idx int, selected bool, h
 		rowIcon = repoIcon
 		branch = filepath.Base(i.Path)
 	}
+	// A branch that only restates the title is worse than nothing there.
+	//
+	// A session names its branch after itself, so in the ordinary case this line
+	// read "Ꮧ TASK-5..." beneath a title that already said
+	// "TASK-5633-Remove-Old-RBAC" -- the row's own name, truncated past the point
+	// of meaning. And the width it took came out of the pull-request badge's
+	// budget, which the guard below drops FIRST when space is short: the half
+	// that told you something was the half that disappeared.
+	branchIsEcho := branchEchoesTitle(branch, i.Title)
+	if branchIsEcho {
+		branch = ""
+	}
+	// While naming, the second line previews the branch the name will create --
+	// the one place the prefix and sanitising rules are visible before they have
+	// already been applied to a branch you are stuck with.
+	if beingNamed {
+		rowIcon = branchIcon
+		branch = r.branchPreview
+		branchIsEcho = false
+	}
+
 	if i.Started() && hasMultipleRepos {
 		repoName, err := i.RepoName()
 		if err != nil {
 			log.ErrorLog.Printf("could not get repo name in instance renderer: %v", err)
+		} else if branch == "" {
+			branch = repoName
 		} else {
 			branch += fmt.Sprintf(" (%s)", repoName)
 		}
@@ -387,7 +645,11 @@ func (r *InstanceRenderer) Render(i *session.Instance, idx int, selected bool, h
 	// Up to a point: the branch name is the row's identity and the badge is an
 	// extra, so on a pane too narrow for both it is the badge that gives way.
 	// Otherwise a 20-column list renders an icon, an ellipsis and no name at all.
-	if visibleBranchWidth(branch, remainingWidth-ciWidth) < minBranchWidth {
+	// With no branch to protect there is nothing to trade against, and the badge
+	// keeps the whole line -- which is the point of dropping the echo above.
+	// The guard protects a branch NAME. A repo label standing in for one is not
+	// that, and a short label would otherwise drop the badge for nothing.
+	if !branchIsEcho && branch != "" && visibleBranchWidth(branch, remainingWidth-ciWidth) < minBranchWidth {
 		ciStyled, ciWidth = "", 0
 	}
 	remainingWidth -= ciWidth
@@ -422,6 +684,17 @@ func (r *InstanceRenderer) Render(i *session.Instance, idx int, selected bool, h
 		ciSegment = pad + ciStyled + pad
 	}
 
+	// No name, so no glyph. It exists to label a branch or a directory, and with
+	// the name gone -- an echo of the title, or a pane too narrow to fit it -- it
+	// labels an empty space, where it reads as a stray mark rather than as an icon.
+	//
+	// Its width stays spent rather than reclaimed, so the CI badge and the diff
+	// stats sit in the same column as they do on every other row. Reclaiming it
+	// would make a row shift sideways for no reason the eye can attribute.
+	if branch == "" {
+		rowIcon = strings.Repeat(" ", runewidth.StringWidth(rowIcon))
+	}
+
 	// A space after the branch glyph, not a hyphen: "Ꮧ-TASK-5636" reads as though
 	// the hyphen were part of the branch name. Still two literal characters, so
 	// the width reserved for them above is unchanged.
@@ -437,6 +710,57 @@ func (r *InstanceRenderer) Render(i *session.Instance, idx int, selected bool, h
 	return text
 }
 
+// scrollIndicator styles the "N more" markers that stand in for the rows a pane
+// too short to hold them cannot show.
+func scrollIndicator(arrow string, n int) string {
+	if n <= 0 {
+		return ""
+	}
+	return pausedStyle.Render(fmt.Sprintf("   %s %d more", arrow, n))
+}
+
+// window picks the run of sessions to draw, keeping the selection in view.
+//
+// Without one the list drew every session and let the surplus fall off the
+// bottom of the terminal: twelve sessions in a forty-row window rendered
+// sixty-eight rows, and the five that did not fit were simply unreachable --
+// no scroll, and nothing to say they existed.
+//
+// It scrolls by whole sessions rather than by rows. A part-drawn session at the
+// edge would be a title with no status, or a status line belonging to a name
+// you cannot see.
+func (l *List) window(heights []int, budget int) (start, end int) {
+	if len(heights) == 0 {
+		return 0, 0
+	}
+	if l.firstVisible > l.selectedIdx {
+		l.firstVisible = l.selectedIdx
+	}
+	if l.firstVisible >= len(heights) {
+		l.firstVisible = len(heights) - 1
+	}
+	if l.firstVisible < 0 {
+		l.firstVisible = 0
+	}
+
+	for {
+		used, last := 0, l.firstVisible
+		for last < len(heights) && used+heights[last] <= budget {
+			used += heights[last]
+			last++
+		}
+		// Always draw at least the selected session, even in a pane too short for
+		// it: a blank list would be a worse answer than a clipped one.
+		if last == l.firstVisible {
+			last = l.firstVisible + 1
+		}
+		if last > l.selectedIdx || l.firstVisible >= len(heights)-1 {
+			return l.firstVisible, last
+		}
+		l.firstVisible++
+	}
+}
+
 func (l *List) String() string {
 	const autoYesText = " auto-yes "
 
@@ -448,8 +772,11 @@ func (l *List) String() string {
 	}
 
 	// Write the title.
+	//
+	// One blank row above it, not two. The pane beside it leads with the same
+	// gap, so they were both spending a row of every screen on the same piece of
+	// nothing; trimmed together they stay level, and the row goes to a session.
 	var b strings.Builder
-	b.WriteString("\n")
 	b.WriteString("\n")
 
 	// Write title line
@@ -470,14 +797,51 @@ func (l *List) String() string {
 	b.WriteString("\n")
 	b.WriteString("\n")
 
-	// Render the list.
+	header := b.String()
+	rendered := make([]string, len(l.items))
+	heights := make([]int, len(l.items))
+	total := 0
 	for i, item := range l.items {
-		b.WriteString(l.renderer.Render(item, i+1, i == l.selectedIdx, len(l.repos) > 1))
-		if i != len(l.items)-1 {
+		rendered[i] = l.renderer.Render(item, i+1, i == l.selectedIdx, len(l.repos) > 1, i == len(l.items)-1)
+		// The blank line that separates one session from the next belongs to the
+		// session above it, so a window's height is the sum of what it draws.
+		heights[i] = strings.Count(rendered[i], "\n") + 2
+		total += heights[i]
+	}
+
+	budget := l.height - (strings.Count(header, "\n") + 1)
+	// Two rows held back for the markers, but only when something is going to be
+	// hidden -- otherwise a list that fits exactly would be scrolled for nothing.
+	if total > budget {
+		budget -= 2
+	}
+
+	start, end := l.window(heights, budget)
+	if start > 0 {
+		b.WriteString(scrollIndicator("↑", start) + "\n")
+	}
+	for i := start; i < end; i++ {
+		b.WriteString(rendered[i])
+		if i != end-1 {
 			b.WriteString("\n\n")
 		}
 	}
+	if end < len(l.items) {
+		b.WriteString("\n" + scrollIndicator("↓", len(l.items)-end))
+	}
+
 	return lipgloss.Place(l.width, l.height, lipgloss.Left, lipgloss.Top, b.String())
+}
+
+// acknowledgeSelected clears the just-finished mark on the row the cursor is now
+// on. You have looked at it, so it has nothing left to announce.
+//
+// Called where the cursor lands rather than from the render, which would clear
+// the mark on the row you happen to have parked on and never show it at all.
+func (l *List) acknowledgeSelected() {
+	if inst := l.GetSelectedInstance(); inst != nil {
+		inst.Acknowledge()
+	}
 }
 
 // Down selects the next item in the list.
@@ -490,6 +854,7 @@ func (l *List) Down() {
 	} else {
 		l.selectedIdx = 0
 	}
+	l.acknowledgeSelected()
 }
 
 // Kill selects the next item in the list.
@@ -523,6 +888,7 @@ func (l *List) Kill() {
 
 func (l *List) Attach() (chan struct{}, error) {
 	targetInstance := l.items[l.selectedIdx]
+	targetInstance.Acknowledge()
 	return targetInstance.Attach()
 }
 
@@ -536,6 +902,7 @@ func (l *List) Up() {
 	} else {
 		l.selectedIdx = len(l.items) - 1
 	}
+	l.acknowledgeSelected()
 }
 
 func (l *List) addRepo(repo string) {
@@ -587,6 +954,7 @@ func (l *List) SetSelectedInstance(idx int) {
 		return
 	}
 	l.selectedIdx = idx
+	l.acknowledgeSelected()
 }
 
 // SelectInstance finds and selects the given instance in the list.
@@ -643,8 +1011,16 @@ func BadgeLegend() []string {
 			pair(pausedStyle, strings.TrimSpace(pausedIcon), "paused"),
 		}, sep),
 		strings.Join([]string{
+			// One frame of the animation, twice. The two states differ only in
+			// colour, which is exactly the thing a legend is for.
+			pair(workingStyle, spinnerLegendFrame, "agent working"),
+			pair(shellStyle, spinnerLegendFrame, "shell still running"),
+		}, sep),
+		doneChipStyle.Render(doneChip) + dim.Render("  just finished"),
+		strings.Join([]string{
 			pair(pausedStyle, branchIcon, "branch in its own worktree"),
 			pair(pausedStyle, repoIcon, "runs in the repo itself"),
+			pair(addedLinesStyle, devStackIcon, "runs the dev stack"),
 		}, sep),
 		strings.Join([]string{
 			pair(addedLinesStyle, ciSuccessIcon, "CI passed"),
@@ -660,6 +1036,7 @@ func BadgeLegend() []string {
 			pair(addedLinesStyle, ciApprovedIcon, "approved"),
 			pair(removedLinesStyle, ciChangesIcon, "changes requested"),
 			pair(removedLinesStyle, ciConflictIcon, "merge conflict"),
+			pair(ciPendingStyle, ciCommentIcon, "comments"),
 		}, sep),
 	}
 }

@@ -35,9 +35,49 @@ func (g *GitWorktree) Setup() error {
 	return g.setupNewWorktree()
 }
 
+// worktreeHoldingBranch returns the path of the worktree that currently has
+// branchName checked out, or "" when no worktree does.
+func (g *GitWorktree) worktreeHoldingBranch() (string, error) {
+	output, err := g.runGitCommand(g.repoPath, "worktree", "list", "--porcelain")
+	if err != nil {
+		return "", err
+	}
+
+	var path string
+	for _, line := range strings.Split(output, "\n") {
+		if rest, ok := strings.CutPrefix(line, "worktree "); ok {
+			path = strings.TrimSpace(rest)
+			continue
+		}
+		if rest, ok := strings.CutPrefix(line, "branch "); ok {
+			if strings.TrimSpace(rest) == "refs/heads/"+g.branchName {
+				return path, nil
+			}
+		}
+	}
+	return "", nil
+}
+
 // setupFromExistingBranch creates a worktree from an existing branch
 func (g *GitWorktree) setupFromExistingBranch() error {
 	// Directory already created in Setup(), skip duplicate creation
+
+	// git allows exactly one worktree per branch, so a branch already checked out
+	// somewhere else can never be added again — the session would be permanently
+	// unstartable. That happens whenever the worktree outlives the state entry that
+	// named it: a config directory that moved, a state file reset, a hand-edited path.
+	// Adopt the existing worktree instead; it is where the work actually is.
+	if held, err := g.worktreeHoldingBranch(); err == nil && held != "" && held != g.worktreePath {
+		if _, statErr := os.Stat(held); statErr == nil {
+			log.InfoLog.Printf("branch %s is already checked out at %s; adopting that worktree",
+				g.branchName, held)
+			g.worktreePath = held
+			return g.recordBaseCommit()
+		}
+		// Registered but gone from disk: drop the registration so the add below works.
+		_, _ = g.runGitCommand(g.repoPath, "worktree", "remove", "-f", held)
+		_, _ = g.runGitCommand(g.repoPath, "worktree", "prune")
+	}
 
 	// Clean up any existing worktree first
 	_, _ = g.runGitCommand(g.repoPath, "worktree", "remove", "-f", g.worktreePath) // Ignore error if worktree doesn't exist

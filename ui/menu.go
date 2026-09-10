@@ -8,6 +8,7 @@ import (
 	"adroit/session"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/muesli/reflow/truncate"
 )
 
 var keyStyle, descStyle, sepStyle, actionGroupStyle, menuStyle lipgloss.Style
@@ -48,6 +49,11 @@ type Menu struct {
 	state         MenuState
 	instance      *session.Instance
 	activeTab     int
+	// devEnabled is whether a dev stack is configured, which decides whether the
+	// key that runs one is worth advertising. devRunning is whether one is up,
+	// which decides the same for the key that stops it.
+	devEnabled bool
+	devRunning bool
 
 	// groups partition options for separator placement, and actionGroup indexes
 	// the one rendered in the action colour (-1 for none).
@@ -113,6 +119,21 @@ func (m *Menu) SetInstance(instance *session.Instance) {
 }
 
 // SetActiveTab updates the currently active tab
+// SetDevEnabled records whether a dev stack is configured.
+func (m *Menu) SetDevEnabled(enabled bool) {
+	m.devEnabled = enabled
+	m.updateOptions()
+}
+
+// SetDevRunning records whether a dev stack is currently up.
+func (m *Menu) SetDevRunning(running bool) {
+	if m.devRunning == running {
+		return
+	}
+	m.devRunning = running
+	m.updateOptions()
+}
+
 func (m *Menu) SetActiveTab(tab int) {
 	m.activeTab = tab
 	m.updateOptions()
@@ -141,8 +162,20 @@ func (m *Menu) updateOptions() {
 }
 
 // setEmptyOptions shows the no-session menu, whose first pair are the actions.
+//
+// A stack can outlive every session in the list -- it is adopted from a previous
+// run by title, and the session that owned it may since have been killed -- so
+// the key that stops one belongs here too, or the only way to reach it would be
+// to create a session first.
 func (m *Menu) setEmptyOptions() {
-	m.setOptions(defaultMenuOptions, []menuGroup{{0, 2}, {2, len(defaultMenuOptions)}}, 0)
+	options := defaultMenuOptions
+	actionEnd := 2
+	if m.devEnabled && m.devRunning {
+		options = append(append([]keys.KeyName{}, defaultMenuOptions[:2]...),
+			append([]keys.KeyName{keys.KeyDevStop}, defaultMenuOptions[2:]...)...)
+		actionEnd = 3
+	}
+	m.setOptions(options, []menuGroup{{0, actionEnd}, {actionEnd, len(options)}}, 0)
 }
 
 func (m *Menu) setOptions(options []keys.KeyName, groups []menuGroup, actionGroup int) {
@@ -162,11 +195,18 @@ func (m *Menu) addInstanceOptions() {
 	// Instance management group
 	options := []keys.KeyName{keys.KeyNew, keys.KeyKill}
 
-	// Action group. A session running in the repository itself has no branch and
-	// no worktree, so push, checkout and resume have nothing to act on -- offering
-	// them would advertise three keys whose only outcome is an error.
+	// Action group. A session running in the repository itself has no branch and no
+	// worktree, so push and checkout have nothing to act on -- offering them would
+	// advertise keys whose only outcome is an error. Resume is different: such a
+	// session is parked as Paused when its tmux session could not be restored (a
+	// reboot, `tmux kill-server`), and resuming starts a fresh one in the
+	// repository. Without the key that row can only be killed.
 	actionGroup := []keys.KeyName{keys.KeyEnter}
-	if !m.instance.NoWorktree() {
+	if m.instance.NoWorktree() {
+		if m.instance.Status == session.Paused {
+			actionGroup = append(actionGroup, keys.KeyResume)
+		}
+	} else {
 		actionGroup = append(actionGroup, keys.KeySubmit)
 		if m.instance.Status == session.Paused {
 			actionGroup = append(actionGroup, keys.KeyResume)
@@ -183,8 +223,22 @@ func (m *Menu) addInstanceOptions() {
 		actionGroup = append(actionGroup, keys.KeyOpenPR)
 	}
 
+	// Offered only when a stack is configured at all. With no "dev" block the key
+	// can do nothing but explain itself, and a menu entry is a promise.
+	if m.devEnabled && m.instance != nil && m.instance.DevDir() != "" {
+		actionGroup = append(actionGroup, keys.KeyDev)
+	}
+
+	// Stopping is offered whenever a stack is up, on every row rather than only
+	// the one that owns it: there is one stack, it belongs to no particular row,
+	// and the session you happen to have the cursor on has no bearing on whether
+	// you want it stopped.
+	if m.devEnabled && m.devRunning {
+		actionGroup = append(actionGroup, keys.KeyDevStop)
+	}
+
 	// Navigation group (when in diff tab)
-	if m.activeTab == DiffTab || m.activeTab == TerminalTab {
+	if m.activeTab == DiffTab || m.activeTab == TerminalTab || m.activeTab == RunTab {
 		actionGroup = append(actionGroup, keys.KeyShiftUp)
 	}
 
@@ -216,14 +270,80 @@ func (m *Menu) SetSize(width, height int) {
 	m.height = height
 }
 
-func (m *Menu) String() string {
-	var s strings.Builder
+// abbrev is how much of the menu is spelled out. The menu must fit the terminal
+// -- it is what sets the width of the whole view, since lipgloss.Place pads but
+// never truncates, so an over-wide menu both ran off the right edge and pushed
+// the list sideways behind an empty gutter.
+//
+// Keys are never dropped, only their descriptions, and the contextual actions
+// keep theirs longest: a key you cannot see is unreachable, where a key without
+// its gloss is merely unexplained -- and `?` explains all of them.
+type abbrev int
 
+const (
+	abbrevNone abbrev = iota
+	// abbrevSystem: tab, theme, help, quit lose their words first. They are the
+	// same on every screen, so they are the ones already known.
+	abbrevSystem
+	// abbrevManagement: new and kill follow.
+	abbrevManagement
+	// abbrevAll: keys only.
+	abbrevAll
+)
+
+// spellsOut reports whether the option at i keeps its description at this level.
+func (m *Menu) spellsOut(i int, level abbrev) bool {
+	switch level {
+	case abbrevNone:
+		return true
+	case abbrevAll:
+		return false
+	}
+	group := m.groupOf(i)
+	if group < 0 || group == m.actionGroup {
+		return true
+	}
+	if level == abbrevSystem {
+		return group != len(m.groups)-1
+	}
+	return false
+}
+
+// groupOf returns the index of the group option i belongs to, or -1.
+func (m *Menu) groupOf(i int) int {
+	for g, group := range m.groups {
+		if i >= group.start && i < group.end {
+			return g
+		}
+	}
+	return -1
+}
+
+func (m *Menu) String() string {
 	// The options are re-derived here rather than only when the selection changes,
 	// because one of them turns on a fact that arrives later: the CI lookup runs in
 	// the background, so a session's pull request becomes known a tick or two after
 	// it was selected. Deriving them is pure and cheap.
 	m.updateOptions()
+
+	rendered := m.renderAt(abbrevNone)
+	for _, level := range []abbrev{abbrevSystem, abbrevManagement, abbrevAll} {
+		if m.width <= 0 || lipgloss.Width(rendered) <= m.width {
+			break
+		}
+		rendered = m.renderAt(level)
+	}
+	// Even keys alone overflow a narrow enough terminal. Cut rather than let it
+	// wrap: a wrapped menu takes its second row from the panes above it.
+	if m.width > 0 && lipgloss.Width(rendered) > m.width {
+		rendered = truncate.StringWithTail(rendered, uint(m.width), "…")
+	}
+
+	return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, menuStyle.Render(rendered))
+}
+
+func (m *Menu) renderAt(level abbrev) string {
+	var s strings.Builder
 
 	for i, k := range m.options {
 		binding := keys.GlobalkeyBindings[k]
@@ -242,14 +362,23 @@ func (m *Menu) String() string {
 		inActionGroup := m.actionGroup >= 0 && m.actionGroup < len(m.groups) &&
 			i >= m.groups[m.actionGroup].start && i < m.groups[m.actionGroup].end
 
+		keyText, descText := binding.Help().Key, binding.Help().Desc
+		if !m.spellsOut(i, level) {
+			descText = ""
+		}
+
 		if inActionGroup {
-			s.WriteString(localActionStyle.Render(binding.Help().Key))
-			s.WriteString(" ")
-			s.WriteString(localActionStyle.Render(binding.Help().Desc))
+			s.WriteString(localActionStyle.Render(keyText))
+			if descText != "" {
+				s.WriteString(" ")
+				s.WriteString(localActionStyle.Render(descText))
+			}
 		} else {
-			s.WriteString(localKeyStyle.Render(binding.Help().Key))
-			s.WriteString(" ")
-			s.WriteString(localDescStyle.Render(binding.Help().Desc))
+			s.WriteString(localKeyStyle.Render(keyText))
+			if descText != "" {
+				s.WriteString(" ")
+				s.WriteString(localDescStyle.Render(descText))
+			}
 		}
 
 		// Add appropriate separator
@@ -267,7 +396,5 @@ func (m *Menu) String() string {
 			}
 		}
 	}
-
-	centeredMenuText := menuStyle.Render(s.String())
-	return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, centeredMenuText)
+	return s.String()
 }

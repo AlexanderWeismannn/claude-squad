@@ -34,11 +34,24 @@ func helpStart(instance *session.Instance) helpText {
 	return helpTypeInstanceStart{instance: instance}
 }
 
+// generalHelpHeader sets the mark beside the title rather than above it.
+//
+// Stacked, the mark's seven rows would push the key list down by that much on a
+// screen that is already the longest in the interface; alongside, it costs the
+// three rows the title block used anyway. JoinHorizontal centres the shorter
+// column against the taller one, so the wordmark sits on the mark's midline.
+func generalHelpHeader() string {
+	title := lipgloss.JoinVertical(lipgloss.Left,
+		titleStyle.Render("Adroit"),
+		"A terminal UI that manages multiple Claude Code",
+		"(and other local agents) in separate workspaces.",
+	)
+	return lipgloss.JoinHorizontal(lipgloss.Center, logoStyle.Render(ui.LogoMarkSmall), "  ", title)
+}
+
 func (h helpTypeGeneral) toContent() string {
 	content := lipgloss.JoinVertical(lipgloss.Left,
-		titleStyle.Render("Adroit"),
-		"",
-		"A terminal UI that manages multiple Claude Code (and other local agents) in separate workspaces.",
+		generalHelpHeader(),
 		"",
 		headerStyle.Render("Managing:"),
 		keyStyle.Render("n")+descStyle.Render("         - Create a new session"),
@@ -56,6 +69,10 @@ func (h helpTypeGeneral) toContent() string {
 		keyStyle.Render("r")+descStyle.Render("         - Resume a paused session"),
 		keyStyle.Render("g")+descStyle.Render("         - Open the session's pull request in your browser"),
 		"",
+		headerStyle.Render("Running the project:"),
+		keyStyle.Render("d")+descStyle.Render("         - Run the dev stack here, moving it off another session"),
+		keyStyle.Render("x")+descStyle.Render("         - Stop it, wherever it runs. The Run tab shows its state."),
+		"",
 		headerStyle.Render("Status & badges:"),
 		// Built by ui alongside the glyphs and styles it documents, so the legend
 		// cannot drift from the rows it describes.
@@ -63,8 +80,8 @@ func (h helpTypeGeneral) toContent() string {
 		"",
 		headerStyle.Render("Other:"),
 		keyStyle.Render("t")+descStyle.Render("         - Change the colour theme (previews as you move)"),
-		keyStyle.Render("tab")+descStyle.Render("       - Switch between preview, diff, and terminal tabs"),
-		keyStyle.Render("shift-↓/↑")+descStyle.Render(" - Scroll in preview/diff/terminal view"),
+		keyStyle.Render("tab")+descStyle.Render("       - Switch between preview, diff, terminal and run tabs"),
+		keyStyle.Render("shift-↓/↑")+descStyle.Render(" - Scroll in preview/diff/terminal/run view"),
 		keyStyle.Render("q")+descStyle.Render("         - Quit the application"),
 	)
 	return content
@@ -132,6 +149,7 @@ func (h helpTypeInstanceCheckout) mask() uint32 {
 
 var (
 	titleStyle  lipgloss.Style
+	logoStyle   lipgloss.Style
 	headerStyle lipgloss.Style
 	keyStyle    lipgloss.Style
 	descStyle   lipgloss.Style
@@ -194,6 +212,7 @@ func init() { theme.OnChange(applyHelpTheme) }
 
 func applyHelpTheme() {
 	titleStyle = lipgloss.NewStyle().Bold(true).Underline(true).Foreground(theme.Color(theme.Accent))
+	logoStyle = lipgloss.NewStyle().Foreground(theme.Color(theme.Accent))
 	headerStyle = lipgloss.NewStyle().Bold(true).Foreground(theme.Color(theme.Info))
 	keyStyle = lipgloss.NewStyle().Bold(true).Foreground(theme.Color(theme.Warning))
 	descStyle = lipgloss.NewStyle().Foreground(theme.Color(theme.Text))

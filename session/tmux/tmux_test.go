@@ -172,3 +172,93 @@ func requirePtySize(t *testing.T, ptmx *os.File, wantCols, wantRows int) {
 	require.Equal(t, []int{wantCols, wantRows}, []int{cols, rows},
 		"PTY should be at the size the UI last asked for")
 }
+
+// The footer probes are the entire basis for telling a session that has finished
+// from one that has merely gone quiet, and both ways of being wrong are silent:
+// a missed marker reports a busy session as finished, and a spurious one leaves a
+// finished session spinning for good.
+//
+// The captures below are trimmed from real panes, escapes included.
+// CapturePaneContent captures with -e, so a marker's own colour sits between the
+// very characters being matched.
+func TestClaudePaneProbe(t *testing.T) {
+	const shellFooter = "\x1b[39m  \x1b[93m⏵⏵ auto mode on\x1b[37m · \x1b[96m1 shell\x1b[37m · ←  for agents\x1b[39m"
+	const quietFooter = "  \x1b[93m⏵⏵ auto mode on (shift+tab to cycle)\x1b[37m · PR #4540 · ← for agents\x1b[39m"
+	const workingLine = "\x1b[38;5;175m✻\x1b[39m Improvising… (3m 7s · ↓ 9.8k tokens)"
+	const finishedLine = "✻ Worked for 2m 40s · done 11:28 AM"
+
+	tests := []struct {
+		name        string
+		content     string
+		wantWorking bool
+		wantShells  int
+	}{
+		{
+			name:        "the in-flight status line reads as working",
+			content:     workingLine + "\n" + quietFooter,
+			wantWorking: true,
+		},
+		{
+			// One line reports both states, so this is the discriminator the whole
+			// mechanism rests on. Reading "Worked for 2m 40s" as work in progress
+			// would leave every finished session spinning.
+			name:        "the finished form of the same line does not",
+			content:     finishedLine + "\n" + quietFooter,
+			wantWorking: false,
+		},
+		{
+			name:        "a shorter elapsed time still reads as working",
+			content:     "✢ Forming… (45s · ↓ 120 tokens)\n" + quietFooter,
+			wantWorking: true,
+		},
+		{
+			name:       "the shell count is found through its own colour escapes",
+			content:    finishedLine + "\n" + shellFooter,
+			wantShells: 1,
+		},
+		{
+			name:       "a plural count parses",
+			content:    strings.Replace(shellFooter, "1 shell", "3 shells", 1),
+			wantShells: 3,
+		},
+		{
+			name:    "no segment at all means nothing is running",
+			content: finishedLine + "\n" + quietFooter,
+		},
+		{
+			// The status line floats above the input box, so an unsent draft
+			// pushes it up the pane. A window tight enough for the footer would
+			// lose it here and report a working session as finished.
+			name: "a long unsent draft does not hide the status line",
+			content: workingLine + "\n" +
+				strings.Repeat("a line of a long typed-out prompt\n", paneFooterLines*2) + quietFooter,
+			wantWorking: true,
+		},
+		{
+			// Transcript prose can say anything, this sentence included. Only the
+			// last few rows of the pane are the interface.
+			name: "a marker in the scrollback is not the footer",
+			content: "  so the footer then reads · 2 shells · and the row keeps spinning\n" +
+				strings.Repeat("transcript\n", paneFooterLines) + quietFooter,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			working, shells := claudePaneProbe(tt.content)
+			require.Equal(t, tt.wantWorking, working)
+			require.Equal(t, tt.wantShells, shells)
+		})
+	}
+}
+
+// The program is a command line, so an argument or an absolute path must not stop
+// the probes running -- they would fail open, reporting every session finished.
+func TestIsClaudeProgram(t *testing.T) {
+	for _, program := range []string{"claude", "claude --resume", "/usr/local/bin/claude"} {
+		require.True(t, isClaudeProgram(program), program)
+	}
+	for _, program := range []string{"", "aider", "echo claude"} {
+		require.False(t, isClaudeProgram(program), program)
+	}
+}

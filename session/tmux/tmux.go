@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -258,29 +259,150 @@ func (t *TmuxSession) SendKeys(keys string) error {
 	return err
 }
 
-// HasUpdated checks if the tmux pane content has changed since the last tick. It also returns true if
-// the tmux pane has a prompt for aider or claude code.
-func (t *TmuxSession) HasUpdated() (updated bool, hasPrompt bool) {
+// PaneState is everything one capture of the pane says about the session.
+//
+// A struct rather than a longer list of return values: what a capture can tell
+// us has grown past the point where the caller can be trusted to keep three
+// bare bools in the right order.
+type PaneState struct {
+	// Updated reports that the pane content changed since the previous capture.
+	// The fallback activity signal, for programs whose interface we cannot read.
+	Updated bool
+	// HasPrompt reports a confirmation prompt that auto-yes can answer.
+	HasPrompt bool
+	// Legible reports that the running program's interface is one the fields
+	// below were read off, rather than left at their zero values. Only Claude
+	// Code qualifies today, because it states both of them outright.
+	Legible bool
+	// Working reports that the agent is mid-turn.
+	Working bool
+	// BackgroundShells is how many shells the agent has left running behind it.
+	//
+	// Non-zero with Working false is the state this whole mechanism exists for:
+	// the agent has ended its turn, the pane has gone still, and it will wake up
+	// and carry on by itself the moment one of these exits. Read by the hash
+	// alone that session is indistinguishable from a finished one.
+	BackgroundShells int
+}
+
+// How far up from the bottom of the pane each probe reads. The window is the
+// guard, not the pattern: both markers are short enough that transcript prose
+// above them will eventually produce one by accident -- a model describing this
+// very feature writes "· 2 shells" into the scrollback.
+//
+// They differ because the two markers sit in different places. The footer is the
+// pane's last line, always. The status line floats above the input box, which
+// grows with whatever has been typed into it, so a long unsent draft pushes it
+// further up -- and a window tight enough for the footer would lose it, reporting
+// a working session as finished.
+const (
+	paneFooterLines = 6
+	paneStatusLines = 32
+)
+
+var ansiSeq = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
+
+// paneTail returns the last paneTailLines lines of a capture with the colour
+// escapes stripped.
+//
+// Stripping is not optional. CapturePaneContent captures with -e, so a marker's
+// own styling sits between the very characters being matched: the footer arrives
+// as "\x1b[37m · \x1b[96m1 shell\x1b[37m · ", and a pattern written against
+// what the terminal displays misses it every time.
+func paneTail(content string, n int) string {
+	lines := strings.Split(ansiSeq.ReplaceAllString(content, ""), "\n")
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return strings.Join(lines, "\n")
+}
+
+// claudeWorking matches Claude Code's in-flight status line: a gerund, an
+// ellipsis, and the elapsed time in parentheses --
+// "✻ Improvising… (3m 7s · ↓ 9.8k tokens)".
+//
+// The parenthesised duration is what makes the line safe to look for. The
+// finished form, "✻ Worked for 2m 40s · done 11:28 AM", carries neither the
+// ellipsis nor the parentheses, so the one line that reports both states cannot
+// be read as the wrong one.
+var claudeWorking = regexp.MustCompile(`…\s+\((?:\d+h\s+)?(?:\d+m\s+)?\d+s\b`)
+
+// claudeShells matches the background-shell count Claude Code prints in its
+// footer: "⏵⏵ auto mode on · 1 shell · ← for agents". The segment is absent
+// entirely when nothing is running.
+var claudeShells = regexp.MustCompile(`·\s+(\d+)\s+shells?\b`)
+
+// isClaudeProgram reports whether the pane is running Claude Code, whose footer
+// the probes above know how to read.
+//
+// It tests the executable rather than the whole command, because the program is
+// a command line: "claude --resume" and "/usr/local/bin/claude" are both Claude
+// Code. The two older checks in this file disagree about that -- one compares the
+// string outright, the other takes a suffix of the lot, and neither survives an
+// argument -- but they gate auto-yes, so they are left as they are rather than
+// widened here as a side effect.
+func isClaudeProgram(program string) bool {
+	fields := strings.Fields(program)
+	if len(fields) == 0 {
+		return false
+	}
+	return strings.HasSuffix(fields[0], ProgramClaude)
+}
+
+// claudePaneProbe reads the two footer facts off a capture: whether the agent is
+// mid-turn, and how many shells it has left running.
+//
+// Pure, and separate from PollPane, because every way it can be wrong is silent.
+// A missed marker reports a busy session as finished; a spurious one leaves a
+// finished session spinning for good.
+func claudePaneProbe(content string) (working bool, backgroundShells int) {
+	working = claudeWorking.MatchString(paneTail(content, paneStatusLines))
+	if m := claudeShells.FindStringSubmatch(paneTail(content, paneFooterLines)); m != nil {
+		// An unparseable count still means at least one shell. The segment is only
+		// drawn when something is running, so reading it as zero would report the
+		// session finished -- the one answer that must never be guessed.
+		backgroundShells = 1
+		if n, err := strconv.Atoi(m[1]); err == nil && n > 0 {
+			backgroundShells = n
+		}
+	}
+	return working, backgroundShells
+}
+
+// PollPane captures the pane once and reports everything that capture says.
+//
+// Deliberately one capture per call: the content hash, the prompt match and the
+// footer probes all have to describe the same instant, and this runs on the
+// metadata tick for every active session.
+func (t *TmuxSession) PollPane() PaneState {
 	content, err := t.CapturePaneContent()
 	if err != nil {
 		log.ErrorLog.Printf("error capturing pane content in status monitor: %v", err)
-		return false, false
+		return PaneState{}
 	}
 
-	// Only set hasPrompt for claude and aider. Use these strings to check for a prompt.
+	var state PaneState
+
+	// Only set HasPrompt for claude and aider. Use these strings to check for a prompt.
 	if t.program == ProgramClaude {
-		hasPrompt = strings.Contains(content, "No, and tell Claude what to do differently")
+		state.HasPrompt = strings.Contains(content, "No, and tell Claude what to do differently")
 	} else if strings.HasPrefix(t.program, ProgramAider) {
-		hasPrompt = strings.Contains(content, "(Y)es/(N)o/(D)on't ask again")
+		state.HasPrompt = strings.Contains(content, "(Y)es/(N)o/(D)on't ask again")
 	} else if strings.HasPrefix(t.program, ProgramGemini) {
-		hasPrompt = strings.Contains(content, "Yes, allow once")
+		state.HasPrompt = strings.Contains(content, "Yes, allow once")
+	}
+
+	if isClaudeProgram(t.program) {
+		state.Legible = true
+		state.Working, state.BackgroundShells = claudePaneProbe(content)
 	}
 
 	if !bytes.Equal(t.monitor.hash(content), t.monitor.prevOutputHash) {
 		t.monitor.prevOutputHash = t.monitor.hash(content)
-		return true, hasPrompt
+		state.Updated = true
 	}
-	return false, hasPrompt
+
+	return state
 }
 
 func (t *TmuxSession) Attach() (chan struct{}, error) {
@@ -519,6 +641,39 @@ func (t *TmuxSession) CapturePaneContentWithOptions(start, end string) (string, 
 		return "", fmt.Errorf("failed to capture tmux pane content with options: %v", err)
 	}
 	return string(output), nil
+}
+
+// SessionNameFor is the tmux session a session of this name runs in.
+//
+// Exported so a caller can recognise the sessions this package created without
+// re-deriving the naming and drifting from it.
+func SessionNameFor(name string) string {
+	return toAdroitTmuxName(name)
+}
+
+// ListSessionNames returns every tmux session this package owns.
+func ListSessionNames(cmdExec cmd.Executor) ([]string, error) {
+	output, err := cmdExec.Output(exec.Command("tmux", "list-sessions", "-F", "#{session_name}"))
+	if err != nil {
+		// Exit 1 is "no server running", which is no sessions rather than a fault.
+		if exitErr, ok := err.(*exec.ExitError); ok && exitErr.ExitCode() == 1 {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("failed to list tmux sessions: %w", err)
+	}
+
+	var names []string
+	for _, line := range strings.Split(string(output), "\n") {
+		if name := strings.TrimSpace(line); strings.HasPrefix(name, TmuxPrefix) {
+			names = append(names, name)
+		}
+	}
+	return names, nil
+}
+
+// KillSession kills a tmux session by its full name.
+func KillSession(cmdExec cmd.Executor, name string) error {
+	return cmdExec.Run(exec.Command("tmux", "kill-session", "-t", "="+name))
 }
 
 // CleanupSessions kills all tmux sessions that start with "session-"

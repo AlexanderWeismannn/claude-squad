@@ -33,10 +33,12 @@ const (
 
 	KeyCheckout
 	KeyResume
-	KeyPrompt // New key for entering a prompt
-	KeyHelp   // Key for showing help screen
-	KeyOpenPR // Key for opening the selected session's pull request in a browser
-	KeyTheme  // Key for opening the colour theme picker
+	KeyPrompt  // New key for entering a prompt
+	KeyHelp    // Key for showing help screen
+	KeyOpenPR  // Key for opening the selected session's pull request in a browser
+	KeyTheme   // Key for opening the colour theme picker
+	KeyDev     // Key for running the development stack on the selected session
+	KeyDevStop // Key for stopping the development stack, wherever it is running
 
 	// Diff keybindings
 	KeyShiftUp
@@ -68,6 +70,8 @@ var GlobalKeyStringsMap = map[string]KeyName{
 	"r":          KeyResume,
 	"g":          KeyOpenPR,
 	"t":          KeyTheme,
+	"d":          KeyDev,
+	"x":          KeyDevStop,
 	"p":          KeySubmit,
 	"?":          KeyHelp,
 }
@@ -112,7 +116,7 @@ var GlobalkeyBindings = map[KeyName]key.Binding{
 	),
 	KeySubmit: key.NewBinding(
 		key.WithKeys("p"),
-		key.WithHelp("p", "push branch"),
+		key.WithHelp("p", "push"),
 	),
 	KeyPrompt: key.NewBinding(
 		key.WithKeys("N"),
@@ -124,7 +128,7 @@ var GlobalkeyBindings = map[KeyName]key.Binding{
 	),
 	KeyTab: key.NewBinding(
 		key.WithKeys("tab"),
-		key.WithHelp("tab", "switch tab"),
+		key.WithHelp("tab", "switch"),
 	),
 	KeyResume: key.NewBinding(
 		key.WithKeys("r"),
@@ -137,6 +141,14 @@ var GlobalkeyBindings = map[KeyName]key.Binding{
 	KeyTheme: key.NewBinding(
 		key.WithKeys("t"),
 		key.WithHelp("t", "theme"),
+	),
+	KeyDev: key.NewBinding(
+		key.WithKeys("d"),
+		key.WithHelp("d", "run"),
+	),
+	KeyDevStop: key.NewBinding(
+		key.WithKeys("x"),
+		key.WithHelp("x", "stop"),
 	),
 
 	KeyMoveUp: key.NewBinding(
