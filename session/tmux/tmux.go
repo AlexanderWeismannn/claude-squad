@@ -372,7 +372,14 @@ func paneTail(content string, n int) string {
 // finished form, "✻ Worked for 2m 40s · done 11:28 AM", carries neither the
 // ellipsis nor the parentheses, so the one line that reports both states cannot
 // be read as the wrong one.
-var claudeWorking = regexp.MustCompile(`…\s+\((?:\d+h\s+)?(?:\d+m\s+)?\d+s\b`)
+//
+// The duration is not always the first thing in the parentheses. Claude Code
+// puts a qualifier ahead of it whenever the turn is in a phase worth naming --
+// "✽ Cultivating… (running stop hook · 8m 12s · ↓ 32.8k tokens)", "(esc to
+// interrupt · 41s)" -- and a pattern anchored on the opening bracket reads
+// exactly those sessions as finished: the row stops spinning and goes green
+// mid-turn. So one bullet-terminated segment may precede the clock.
+var claudeWorking = regexp.MustCompile(`…\s+\((?:[^()\n]*?·\s+)?(?:\d+h\s+)?(?:\d+m\s+)?\d+s\b`)
 
 // claudeShells matches the background-shell count Claude Code prints in its
 // footer: "⏵⏵ auto mode on · 1 shell · ← for agents". The segment is absent

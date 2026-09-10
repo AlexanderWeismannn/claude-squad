@@ -213,6 +213,19 @@ func TestClaudePaneProbe(t *testing.T) {
 			wantWorking: true,
 		},
 		{
+			// The clock is not always first inside the parentheses: a turn in a
+			// named phase says so ahead of it. Read as finished, the row stops
+			// spinning and goes green while the agent is still writing.
+			name:        "a phase qualifier ahead of the clock still reads as working",
+			content:     "\x1b[38;5;175m✽\x1b[39m Cultivating… (running stop hook · 8m 12s · ↓ 32.8k tokens)\n" + quietFooter,
+			wantWorking: true,
+		},
+		{
+			name:        "the interrupt hint ahead of the clock still reads as working",
+			content:     "✻ Deliberating… (esc to interrupt · 41s)\n" + quietFooter,
+			wantWorking: true,
+		},
+		{
 			name:       "the shell count is found through its own colour escapes",
 			content:    finishedLine + "\n" + shellFooter,
 			wantShells: 1,
