@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"adroit/cmd/cmd_test"
 
@@ -261,4 +262,48 @@ func TestIsClaudeProgram(t *testing.T) {
 	for _, program := range []string{"", "aider", "echo claude"} {
 		require.False(t, isClaudeProgram(program), program)
 	}
+}
+
+// procExists reports whether a pid is still present as anything at all,
+// including as a zombie -- which is the state this is all about.
+func procExists(pid int) bool {
+	_, err := os.Stat(fmt.Sprintf("/proc/%d", pid))
+	return err == nil
+}
+
+// pty.Start forks a process and nothing ever called Wait on it, so every tmux
+// client left a zombie behind when its PTY closed: one per attach/detach cycle,
+// plus one per session started, for the life of the process. A two-hour-old
+// instance had 60 of them.
+func TestReapPtyCollectsAnExitedClient(t *testing.T) {
+	cmd := exec.Command("true")
+	require.NoError(t, cmd.Start())
+	pid := cmd.Process.Pid
+
+	// It has exited (or is about to); either way this must not hang and must
+	// leave nothing behind.
+	reapPty(cmd, "test-session")
+	require.False(t, procExists(pid), "pid %d is still present, so it was never waited for", pid)
+}
+
+// A client that does not notice its terminal closing is killed rather than
+// waited for forever -- the alternative is a goroutine and a process per
+// detach, held for the life of the interface.
+func TestReapPtyKillsAClientThatWillNotExit(t *testing.T) {
+	cmd := exec.Command("sleep", "60")
+	require.NoError(t, cmd.Start())
+	pid := cmd.Process.Pid
+
+	start := time.Now()
+	reapPty(cmd, "test-session")
+	require.Less(t, time.Since(start), 3*time.Second, "reaping has to be bounded")
+	require.False(t, procExists(pid))
+}
+
+// The mock factory never starts anything, and neither does a session that failed
+// before its PTY was opened. Reaping must be a no-op for both rather than a
+// panic on a nil process.
+func TestReapPtyToleratesNothingToReap(t *testing.T) {
+	reapPty(nil, "test-session")
+	reapPty(exec.Command("true"), "test-session") // never started
 }

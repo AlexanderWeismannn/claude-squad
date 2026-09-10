@@ -43,6 +43,14 @@ type TmuxSession struct {
 	// stdout dimensions of the tmux pane. On detach, we close it and set a new one.
 	// This should never be nil.
 	ptmx *os.File
+	// ptyCmd is the process whose PTY ptmx is: a `tmux attach-session` client.
+	//
+	// Kept so it can be waited for. pty.Start forks a process and nothing here
+	// ever called Wait on it, so every client left a zombie behind when its PTY
+	// was closed -- one per attach/detach cycle, plus one per session started, for
+	// the life of the process. Measured on a two-hour-old instance: 60 defunct
+	// children.
+	ptyCmd *exec.Cmd
 	// monitor monitors the tmux pane content and sends signals to the UI when it's status changes
 	monitor *statusMonitor
 	// requestedCols/requestedRows are the shape the UI last asked for while detached.
@@ -100,6 +108,40 @@ func newTmuxSession(name string, program string, ptyFactory PtyFactory, cmdExec 
 	}
 }
 
+// ptyReapGrace is how long a client gets to notice its PTY has closed before it
+// is killed outright.
+const ptyReapGrace = 500 * time.Millisecond
+
+// reapPty waits for the process whose PTY has just been closed, so it does not
+// linger as a zombie.
+//
+// Closing the master end is what tells a tmux client to exit, and it normally
+// does so at once; a client that does not is killed rather than waited for
+// forever. Call it on a goroutine -- nothing in the interface should block on
+// another process noticing anything.
+func reapPty(cmd *exec.Cmd, name string) {
+	if cmd == nil || cmd.Process == nil {
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		_, _ = cmd.Process.Wait()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+		return
+	case <-time.After(ptyReapGrace):
+	}
+	_ = cmd.Process.Kill()
+	select {
+	case <-done:
+	case <-time.After(ptyReapGrace):
+		log.WarningLog.Printf("tmux client for %s did not exit after its PTY was closed", name)
+	}
+}
+
 // Start creates and starts a new tmux session, then attaches to it. Program is the command to run in
 // the session (ex. claude). workdir is the git worktree directory.
 func (t *TmuxSession) Start(workDir string) error {
@@ -142,6 +184,9 @@ func (t *TmuxSession) Start(workDir string) error {
 		}
 	}
 	ptmx.Close()
+	// `new-session -d` has done its work and exited; without this it stays a
+	// zombie for the life of the process.
+	go reapPty(cmd, t.sanitizedName)
 
 	// Set history limit to enable scrollback (default is 2000, we'll use 10000 for more history)
 	historyCmd := exec.Command("tmux", "set-option", "-t", t.sanitizedName, "history-limit", "10000")
@@ -202,11 +247,13 @@ func (t *TmuxSession) Restore() error {
 		return ErrSessionNotFound
 	}
 
-	ptmx, err := t.ptyFactory.Start(exec.Command("tmux", "attach-session", "-t", t.sanitizedName))
+	attach := exec.Command("tmux", "attach-session", "-t", t.sanitizedName)
+	ptmx, err := t.ptyFactory.Start(attach)
 	if err != nil {
 		return fmt.Errorf("error opening PTY: %w", err)
 	}
 	t.ptmx = ptmx
+	t.ptyCmd = attach
 	t.monitor = newStatusMonitor()
 	// Re-apply the size the UI last asked for. monitorWindowSize deliberately does
 	// not go through SetDetachedSize, so the real-terminal size used while attached
@@ -499,6 +546,8 @@ func (t *TmuxSession) DetachSafely() error {
 			errs = append(errs, fmt.Errorf("error closing attach pty session: %w", err))
 		}
 		t.ptmx = nil
+		go reapPty(t.ptyCmd, t.sanitizedName)
+		t.ptyCmd = nil
 	}
 
 	// Clean up attach state
@@ -538,7 +587,10 @@ func (t *TmuxSession) Detach() {
 		t.wg = nil
 	}()
 
-	// Close the attached pty session.
+	// Close the attached pty session. The client it was driving exits on that,
+	// and is waited for below -- Restore replaces ptyCmd, so it has to be taken
+	// now.
+	closing := t.ptyCmd
 	err := t.ptmx.Close()
 	if err != nil {
 		// This is a fatal error. We can't detach if we can't close the PTY. It's better to just panic and have the
@@ -547,6 +599,7 @@ func (t *TmuxSession) Detach() {
 		log.ErrorLog.Println(msg)
 		panic(msg)
 	}
+	go reapPty(closing, t.sanitizedName)
 	// Attach goroutines should die on EOF due to the ptmx closing. Call
 	// t.Restore to set a new t.ptmx.
 	if err = t.Restore(); err != nil {
@@ -570,6 +623,8 @@ func (t *TmuxSession) Close() error {
 			errs = append(errs, fmt.Errorf("error closing PTY: %w", err))
 		}
 		t.ptmx = nil
+		go reapPty(t.ptyCmd, t.sanitizedName)
+		t.ptyCmd = nil
 	}
 
 	cmd := exec.Command("tmux", "kill-session", "-t", t.sanitizedName)
