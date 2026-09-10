@@ -826,6 +826,26 @@ func TestTheViewIsExactlyTheTerminalHeight(t *testing.T) {
 	}
 }
 
+// And exactly the terminal width, at any width. The list column and the window
+// each keep to the budget they were given -- but nothing cut either to it, so a
+// title or a row wider than its column ("Instances · 4" is 15 cells against the
+// 12 the list gets at 40 columns) pushed the pane beside it off the screen, and
+// tmux clipped the interface's right-hand edge.
+func TestTheViewIsNeverWiderThanTheTerminal(t *testing.T) {
+	for _, size := range [][2]int{{20, 20}, {30, 20}, {40, 24}, {50, 24}, {60, 20}, {80, 30}, {150, 40}} {
+		h := newSizedHome(t, size[0], size[1])
+		for _, state := range []state{stateDefault, stateConfirm, stateHelp} {
+			h.state = state
+			h.confirmationOverlay = overlay.NewConfirmationOverlay("[!] Kill session 'TASK-5756-a-long-session-name'?")
+			h.textOverlay = overlay.NewTextOverlay("Instance Created")
+			for i, line := range strings.Split(h.View(), "\n") {
+				require.LessOrEqual(t, lipgloss.Width(line), size[0],
+					"%dx%d state %d row %d overruns the terminal: %q", size[0], size[1], state, i, line)
+			}
+		}
+	}
+}
+
 // While a name is being typed the row owns every printable key. Most letters are
 // also shortcuts -- n, r, t, d, x, p, c, g, o -- so without this, typing
 // "post-ai-svg" highlighted a different menu entry on nearly every keystroke and

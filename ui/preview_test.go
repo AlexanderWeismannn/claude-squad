@@ -591,3 +591,17 @@ func TestALongPausedNoticeDoesNotDoubleSpaceTheSplash(t *testing.T) {
 	require.GreaterOrEqual(t, marks, 5, "the mark should render as consecutive rows:\n%s", p.String())
 	require.Contains(t, p.String(), "paused", "and the notice below it still fits")
 }
+
+// The mark is 28 cells wide and nothing wraps a picture usefully: in a narrower
+// pane every second row was the overflow of the row above it, and the message
+// that actually says something was pushed off the bottom.
+func TestTheSplashDropsItsMarkInAPaneTooNarrowForIt(t *testing.T) {
+	const message = "No agents running yet."
+
+	require.Equal(t, message, splash(20, message), "no room for the mark")
+	require.NotContains(t, splash(20, message), "\u2800")
+
+	wide := splash(lipgloss.Width(FallBackText), message)
+	require.Contains(t, wide, "\u2800", "at its own width the mark is drawn")
+	require.Contains(t, wide, message)
+}

@@ -313,7 +313,7 @@ func padRight(s string, width int) string {
 }
 
 func (d *RunPane) centred(msg string) string {
-	body := lipgloss.JoinVertical(lipgloss.Center, FallBackText, "", msg)
+	body := splash(d.width, msg)
 
 	// 3 = tab bar height, 4 = window style frame; the same arithmetic the other
 	// panes use to sit their fallback in the middle.

@@ -78,7 +78,7 @@ func (t *TerminalPane) SetSize(width, height int) {
 // Caller must hold t.mu.
 func (t *TerminalPane) setFallbackState(message string) {
 	t.fallback = true
-	t.fallbackText = lipgloss.JoinVertical(lipgloss.Center, FallBackText, "", message)
+	t.fallbackText = splash(t.width, message)
 	t.content = ""
 }
 

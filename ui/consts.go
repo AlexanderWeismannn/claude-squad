@@ -1,5 +1,7 @@
 package ui
 
+import "github.com/charmbracelet/lipgloss"
+
 // FallBackText is the splash shown in a pane when there is no session output to
 // show. The Adroit symbol -- the threaded lowercase a -- rendered from
 // assets/adroit-symbol.svg.
@@ -39,3 +41,18 @@ var LogoMarkSmall = `⠀⠀⠀⠀⢀⣀⣀⣀⣀⠀⢀⡤⠦⡄⠀⠀⠀⠀⠀�
 ⢀⡞⠀⠀⠀⠀⢀⡤⠚⢹⢧⠀⠀⠀⠀⠀⠀⠀⠀⠀
 ⠈⣇⠀⠀⣀⠴⠋⢀⡴⠃⠀⢳⡀⠀⠀⠀⠀⠀⠀⠀
 ⠀⠀⠙⠛⠳⠶⠒⠋⠀⠀⠀⠀⠉⠉⠁⠀⠀⠀⠀⠀`
+
+// splash lays the mark above a message, centred, for the panes that have nothing
+// to show yet.
+//
+// The mark is dropped in a pane too narrow to draw it: it is 28 cells wide and
+// nothing wraps a picture usefully -- below that width every second row came out
+// as the overflow of the row above it, which reads as a rendering fault rather
+// than as a logo, and it pushed the message that actually says something off the
+// bottom of the pane.
+func splash(width int, message string) string {
+	if width < lipgloss.Width(FallBackText) {
+		return message
+	}
+	return lipgloss.JoinVertical(lipgloss.Center, FallBackText, "", message)
+}

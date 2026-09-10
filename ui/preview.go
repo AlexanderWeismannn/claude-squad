@@ -95,7 +95,7 @@ func newInstanceHint() string {
 func (p *PreviewPane) setFallbackState(message string) {
 	p.previewState = previewState{
 		fallback: true,
-		text:     lipgloss.JoinVertical(lipgloss.Center, FallBackText, "", message),
+		text:     splash(p.width, message),
 	}
 }
 

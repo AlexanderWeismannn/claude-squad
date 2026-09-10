@@ -27,6 +27,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/mattn/go-runewidth"
+	"github.com/muesli/reflow/truncate"
 )
 
 const GlobalInstanceLimit = 10
@@ -105,6 +106,10 @@ type home struct {
 	errBox *ui.ErrBox
 	// global spinner instance. we plumb this down to where it's needed
 	spinner spinner.Model
+	// termWidth is the terminal's own width, kept so the composed frame can be
+	// held to it. Nothing may be drawn wider than the screen: tmux clips the
+	// overflow, and what it clips is the right-hand edge of the interface.
+	termWidth int
 	// spinnerRunning is whether the animation's tick chain is alive. The chain
 	// ends when nothing on screen is animating, so something has to know to start
 	// it again -- see spinnerNeeded.
@@ -246,6 +251,7 @@ func newHome(ctx context.Context, program string, autoYes bool) *home {
 // updateHandleWindowSizeEvent sets the sizes of the components.
 // The components will try to render inside their bounds.
 func (m *home) updateHandleWindowSizeEvent(msg tea.WindowSizeMsg) {
+	m.termWidth = msg.Width
 	// List takes 30% of width, preview takes 70%
 	listWidth := int(float32(msg.Width) * 0.3)
 	tabsWidth := msg.Width - listWidth
@@ -1894,31 +1900,56 @@ func (m *home) View() string {
 		m.menu.String(),
 		m.errBox.String(),
 	)
+	mainView = m.fitToTerminal(mainView)
 
+	// Overlays are fitted too, and after being placed: an overlay is sized off
+	// the terminal, but the confirmation is a fixed 50 columns and a narrow
+	// terminal is exactly where it does not fit.
 	if m.state == statePrompt {
 		if m.textInputOverlay == nil {
 			log.ErrorLog.Printf("text input overlay is nil")
 		}
-		return overlay.PlaceOverlay(0, 0, m.textInputOverlay.Render(), mainView, true, true)
+		return m.fitToTerminal(overlay.PlaceOverlay(0, 0, m.textInputOverlay.Render(), mainView, true, true))
 	} else if m.state == stateHelp {
 		if m.textOverlay == nil {
 			log.ErrorLog.Printf("text overlay is nil")
 		}
-		return overlay.PlaceOverlay(0, 0, m.textOverlay.Render(), mainView, true, true)
+		return m.fitToTerminal(overlay.PlaceOverlay(0, 0, m.textOverlay.Render(), mainView, true, true))
 	} else if m.state == stateTheme {
 		if m.themePicker == nil {
 			log.ErrorLog.Printf("theme picker is nil")
 			return mainView
 		}
-		return overlay.PlaceOverlay(0, 0, m.themePicker.Render(), mainView, true, true)
+		return m.fitToTerminal(overlay.PlaceOverlay(0, 0, m.themePicker.Render(), mainView, true, true))
 	} else if m.state == stateConfirm {
 		if m.confirmationOverlay == nil {
 			log.ErrorLog.Printf("confirmation overlay is nil")
 		}
-		return overlay.PlaceOverlay(0, 0, m.confirmationOverlay.Render(), mainView, true, true)
+		return m.fitToTerminal(overlay.PlaceOverlay(0, 0, m.confirmationOverlay.Render(), mainView, true, true))
 	}
 
 	return mainView
+}
+
+// fitToTerminal holds the composed frame to the width of the screen.
+//
+// The panes budget themselves and the list and window each keep to the column
+// they were given, so this changes nothing at a usable size. It is the backstop
+// for the sizes where the budget cannot be met at all -- four bordered tabs need
+// eight columns before a single label, so below about twenty the frame cannot be
+// drawn to fit. Cut, the interface loses its right-hand edge; uncut, tmux cuts it
+// anyway and the rows that overran take the layout with them.
+func (m *home) fitToTerminal(view string) string {
+	if m.termWidth <= 0 {
+		return view
+	}
+	lines := strings.Split(view, "\n")
+	for i, line := range lines {
+		if lipgloss.Width(line) > m.termWidth {
+			lines[i] = truncate.String(line, uint(m.termWidth))
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 // handleThemeState drives the theme picker: every move installs the highlighted

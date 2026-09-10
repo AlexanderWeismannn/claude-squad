@@ -1100,15 +1100,23 @@ func (l *List) String() string {
 
 	// Write title line
 	// add padding of 2 because the border on list items adds some extra characters
+	//
+	// Clipped to that width, because lipgloss.Place does not: given less room
+	// than its content it hands the content back whole. The rows below elide
+	// themselves, so in a narrow terminal this line alone was wider than the
+	// column it heads -- " Instances · 4 " is 15 cells against the 12 the list
+	// gets at 40 columns -- and the pane beside it was pushed off the screen.
 	titleWidth := AdjustPreviewWidth(l.width) + 2
 	if !l.autoyes {
 		b.WriteString(lipgloss.Place(
-			titleWidth, 1, lipgloss.Left, lipgloss.Bottom, mainTitle.Render(titleText)))
+			titleWidth, 1, lipgloss.Left, lipgloss.Bottom, clip(mainTitle.Render(titleText), titleWidth)))
 	} else {
+		half := titleWidth / 2
 		title := lipgloss.Place(
-			titleWidth/2, 1, lipgloss.Left, lipgloss.Bottom, mainTitle.Render(titleText))
+			half, 1, lipgloss.Left, lipgloss.Bottom, clip(mainTitle.Render(titleText), half))
 		autoYes := lipgloss.Place(
-			titleWidth-(titleWidth/2), 1, lipgloss.Right, lipgloss.Bottom, autoYesStyle.Render(autoYesText))
+			titleWidth-half, 1, lipgloss.Right, lipgloss.Bottom,
+			clip(autoYesStyle.Render(autoYesText), titleWidth-half))
 		b.WriteString(lipgloss.JoinHorizontal(
 			lipgloss.Top, title, autoYes))
 	}
@@ -1149,7 +1157,18 @@ func (l *List) String() string {
 		b.WriteString("\n" + scrollIndicator("↓", len(l.items)-end))
 	}
 
-	return lipgloss.Place(l.width, l.height, lipgloss.Left, lipgloss.Top, b.String())
+	// Nothing may be wider than the column the list was given. lipgloss.Place
+	// pads to that width but never cuts to it, and a row that overruns pushes the
+	// pane beside it off the screen -- the whole frame then renders wider than the
+	// terminal and tmux clips its right-hand edge. The row's own accounting elides
+	// the name long before this; it is the backstop for the narrow widths where
+	// there is no room left to elide into.
+	lines := strings.Split(b.String(), "\n")
+	for i, line := range lines {
+		lines[i] = clip(line, l.width)
+	}
+
+	return lipgloss.Place(l.width, l.height, lipgloss.Left, lipgloss.Top, strings.Join(lines, "\n"))
 }
 
 // acknowledgeSelected clears the just-finished mark on the row the cursor is now

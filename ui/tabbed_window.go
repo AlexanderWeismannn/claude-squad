@@ -146,7 +146,14 @@ func AdjustPreviewWidth(width int) int {
 }
 
 func (w *TabbedWindow) SetSize(width, height int) {
-	w.width = AdjustPreviewWidth(width)
+	// The window draws its own border around this width, so its footprint on
+	// screen is width + frame. Below about twenty columns the 90% above is no
+	// longer enough to pay for that, and the pane rendered wider than the budget
+	// it was given -- pushing the composed frame past the edge of the terminal.
+	w.width = min(AdjustPreviewWidth(width), width-windowStyle.GetHorizontalFrameSize())
+	if w.width < 0 {
+		w.width = 0
+	}
 	w.height = height
 
 	// Calculate the content height by subtracting:
@@ -378,7 +385,11 @@ func (w *TabbedWindow) String() string {
 		// takes the whole bar with it: at 60 columns "Terminal" broke across two
 		// lines and the tabs either side of it came apart. The name gives way
 		// rather than the layout -- the same trade the Run tab's badge makes.
-		t = clip(t, inner)
+		if inner <= 0 {
+			t = ""
+		} else {
+			t = clip(t, inner)
+		}
 		renderedTabs = append(renderedTabs, style.Render(t))
 	}
 
