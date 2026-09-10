@@ -1113,14 +1113,15 @@ func TestTruncationSpendsTheWholeColumn(t *testing.T) {
 	}
 }
 
-// A session used to cost five rows: a blank, the title, the branch, a blank,
-// and the separator the list writes between rows. A forty-row pane held seven
-// sessions and hid the rest behind a scroll marker.
-func TestASessionCostsTwoRows(t *testing.T) {
+// The row's spacing is deliberate and easy to lose to a padding tweak: a blank
+// above the title and below the branch, both inside the selection bar, so the
+// highlight reads as a block with its content in space rather than pressed
+// against its edges.
+func TestASessionKeepsItsBreathingRoom(t *testing.T) {
 	r, inst := newTestRenderer(t, 80, "TASK-5901-signals", ci.Status{})
-	require.Equal(t, 2, lipgloss.Height(r.Render(inst, 1, false, false, false)),
-		"a row is a title and a branch line, with no padding of its own")
-	require.Equal(t, 2, lipgloss.Height(r.Render(inst, 1, true, false, false)),
+	require.Equal(t, 4, lipgloss.Height(r.Render(inst, 1, false, false, false)),
+		"a blank, the title, the branch line, a blank")
+	require.Equal(t, 4, lipgloss.Height(r.Render(inst, 1, true, false, false)),
 		"and the selected row is the same height as the rest")
 
 	// Which is what the list's own accounting has to see, or the window it picks
@@ -1137,8 +1138,9 @@ func TestASessionCostsTwoRows(t *testing.T) {
 		t.Fatalf("no row for %q", name)
 		return -1
 	}
-	require.Equal(t, 3, rowOf("two")-rowOf("one"), "three rows per session: title, branch, separator")
-	require.Equal(t, 3, rowOf("three")-rowOf("two"))
+	require.Equal(t, 5, rowOf("two")-rowOf("one"),
+		"five rows per session: the four it draws, plus the separator between rows")
+	require.Equal(t, 5, rowOf("three")-rowOf("two"))
 }
 
 // With eight sessions on screen, which of them has been idle two minutes and

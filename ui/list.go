@@ -154,16 +154,16 @@ func applyListTheme() {
 	// takes the accent rather than the row's own foreground.
 	namingCursorStyle = lipgloss.NewStyle().Foreground(theme.Color(theme.Accent)).Bold(true)
 
-	// No vertical padding on either line. A session used to cost five rows -- a
-	// blank, the title, the branch, a blank, and the separator String() writes
-	// between rows -- so a forty-row pane held seven sessions and hid the rest
-	// behind a scroll marker. Two rows and the separator is three, and the
-	// selection bar is still an unmistakable block against the rows either side.
+	// A blank row above the title and below the branch, both inside the
+	// selection bar, so the highlight is a block with its content sitting in
+	// space rather than jammed against its edges. Tried at two rows and at
+	// three: the list fits more sessions and reads worse, and how many rows are
+	// on screen is not what makes the list legible.
 	titleStyle = lipgloss.NewStyle().
-		Padding(0, 1, 0, 1).
+		Padding(1, 1, 0, 1).
 		Foreground(theme.Color(theme.Text))
 	listDescStyle = lipgloss.NewStyle().
-		Padding(0, 1, 0, 1).
+		Padding(0, 1, 1, 1).
 		Foreground(theme.Color(theme.Muted))
 
 	selectedBg = theme.Color(theme.SelectionBg)
@@ -171,14 +171,14 @@ func applyListTheme() {
 	selectionAccent = theme.Color(theme.Accent)
 
 	selectedTitleStyle = lipgloss.NewStyle().
-		Padding(0, 1, 0, 0).
+		Padding(1, 1, 0, 0).
 		Border(accentBorder, false, false, false, true).
 		BorderForeground(selectionAccent).
 		BorderBackground(selectedBg).
 		Background(selectedBg).
 		Foreground(selectedFg)
 	selectedDescStyle = lipgloss.NewStyle().
-		Padding(0, 1, 0, 0).
+		Padding(0, 1, 1, 0).
 		Border(accentBorder, false, false, false, true).
 		BorderForeground(selectionAccent).
 		BorderBackground(selectedBg).
@@ -817,8 +817,7 @@ func (r *InstanceRenderer) Render(i *session.Instance, idx int, selected bool, h
 	// the one place the prefix and sanitising rules are visible before they have
 	// already been applied to a branch you are stuck with.
 	// An unstarted session has no branch to name, which left its second line
-	// blank -- half the row saying nothing, on rows that are now two lines tall.
-	// It has a name, though, and the branch that name will produce is derivable
+	// blank -- half the row saying nothing. It has a name, though, and the branch that name will produce is derivable
 	// from it, so the line says what is coming instead of nothing at all.
 	// Only a session that has no branch at all: one whose name was dropped for
 	// echoing the title has a branch, and saying "not started" about it would be
