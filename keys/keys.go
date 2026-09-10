@@ -37,6 +37,7 @@ const (
 	KeyHelp    // Key for showing help screen
 	KeyOpenPR  // Key for opening the selected session's pull request in a browser
 	KeyTheme   // Key for opening the colour theme picker
+	KeyUpdate  // Key for pulling the remote's new commits into the selected session
 	KeyDev     // Key for running the development stack on the selected session
 	KeyDevStop // Key for stopping the development stack, wherever it is running
 
@@ -69,6 +70,7 @@ var GlobalKeyStringsMap = map[string]KeyName{
 	"c":          KeyCheckout,
 	"r":          KeyResume,
 	"g":          KeyOpenPR,
+	"u":          KeyUpdate,
 	"t":          KeyTheme,
 	"d":          KeyDev,
 	"x":          KeyDevStop,
@@ -137,6 +139,10 @@ var GlobalkeyBindings = map[KeyName]key.Binding{
 	KeyOpenPR: key.NewBinding(
 		key.WithKeys("g"),
 		key.WithHelp("g", "open PR"),
+	),
+	KeyUpdate: key.NewBinding(
+		key.WithKeys("u"),
+		key.WithHelp("u", "update"),
 	),
 	KeyTheme: key.NewBinding(
 		key.WithKeys("t"),

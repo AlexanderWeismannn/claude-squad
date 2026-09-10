@@ -4,6 +4,7 @@ import (
 	"adroit/keys"
 	"adroit/session"
 	"adroit/session/ci"
+	"adroit/session/upstream"
 	"strings"
 	"testing"
 
@@ -389,4 +390,69 @@ func TestTheMenuGivesUpSystemDescriptionsFirst(t *testing.T) {
 	require.Contains(t, rendered, "p push", "an action keeps its description")
 	require.NotContains(t, rendered, "q quit", "a system key gives its description up first")
 	require.Contains(t, rendered, "q", "but the key itself stays")
+}
+
+// The update key is the prompt as much as the action: a row is only told it can
+// be updated when there is something on the remote to update from. Ahead-only
+// must not offer it -- there is nothing to pull, and pushing is p.
+func TestMenuOffersUpdateOnlyWhenBehindTheRemote(t *testing.T) {
+	tests := []struct {
+		name   string
+		status upstream.Status
+		want   bool
+	}{
+		{"behind", upstream.Status{Ref: "origin/review", Behind: 3}, true},
+		{"diverged", upstream.Status{Ref: "origin/review", Behind: 3, Ahead: 1}, true},
+		{"level with the remote", upstream.Status{Ref: "origin/review"}, false},
+		{"only ahead", upstream.Status{Ref: "origin/review", Ahead: 2}, false},
+		{"no remote branch", upstream.Status{}, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			inst, err := session.NewInstance(session.InstanceOptions{Title: "session", Path: ".", Program: "echo"})
+			require.NoError(t, err)
+			inst.SetUpstreamStatus(tt.status)
+
+			m := NewMenu()
+			m.SetSize(200, 1)
+			m.SetInstance(inst)
+
+			require.Equal(t, tt.want, hasOption(m, keys.KeyUpdate))
+			require.Equal(t, tt.want, strings.Contains(m.String(), "update"))
+			require.Equal(t, len(m.options), m.groups[len(m.groups)-1].end)
+		})
+	}
+}
+
+// A session running in the repository itself shares the user's own checkout,
+// which this key has no business moving.
+func TestMenuHidesUpdateForARepoSession(t *testing.T) {
+	inst, err := session.NewInstance(session.InstanceOptions{
+		Title: "scratch", Path: ".", Program: "echo", NoWorktree: true,
+	})
+	require.NoError(t, err)
+	inst.SetUpstreamStatus(upstream.Status{Ref: "origin/main", Behind: 4})
+
+	m := NewMenu()
+	m.SetSize(200, 1)
+	m.SetInstance(inst)
+
+	require.False(t, hasOption(m, keys.KeyUpdate))
+}
+
+// The lookup completes in the background, after the row was selected, so the key
+// has to appear without another SetInstance -- the same requirement the pull
+// request key has.
+func TestMenuPicksUpStalenessFoundAfterSelection(t *testing.T) {
+	inst, err := session.NewInstance(session.InstanceOptions{Title: "session", Path: ".", Program: "echo"})
+	require.NoError(t, err)
+
+	m := NewMenu()
+	m.SetSize(200, 1)
+	m.SetInstance(inst)
+	require.NotContains(t, m.String(), "update")
+
+	inst.SetUpstreamStatus(upstream.Status{Ref: "origin/review", Behind: 1})
+	require.Contains(t, m.String(), "update")
 }

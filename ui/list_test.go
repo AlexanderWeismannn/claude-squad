@@ -5,6 +5,7 @@ import (
 	"adroit/session/ci"
 	"adroit/session/dev"
 	"adroit/session/git"
+	"adroit/session/upstream"
 	"adroit/theme"
 	"fmt"
 	"path/filepath"
@@ -388,6 +389,7 @@ func TestBadgeLegendCoversEveryGlyph(t *testing.T) {
 		spinnerLegendFrame, strings.TrimSpace(doneChip),
 		ciSuccessIcon, ciFailureIcon, ciPendingIcon, ciMergedIcon, ciClosedIcon, ciNoPRIcon,
 		ciConflictIcon, ciChangesIcon, ciApprovedIcon,
+		upstreamBehindIcon, upstreamAheadIcon, upstreamDivergedIcon,
 	} {
 		require.Contains(t, legend, icon, "glyph %q is drawn in the list but absent from the legend", icon)
 	}
@@ -907,4 +909,95 @@ func TestTheBranchGlyphGoesWithItsName(t *testing.T) {
 	}
 	require.Equal(t, columnOf(t, named, "-193"), columnOf(t, echoed, "-193"),
 		"the diff stats should not move when the glyph goes")
+}
+
+// The badge is a notification, so it has to be silent in every state that asks
+// nothing of the reader -- level with the remote, or no remote at all, which is
+// what an unpushed session branch and a lookup that has not returned both are.
+func TestSyncBadgeSaysNothingWhenThereIsNothingToSay(t *testing.T) {
+	for _, status := range []upstream.Status{
+		{},
+		{Ref: "origin/review"},
+	} {
+		plain, styled := syncBadge(status, lipgloss.NoColor{})
+		require.Empty(t, plain)
+		require.Empty(t, styled)
+	}
+}
+
+func TestSyncBadgeCountsBothDirections(t *testing.T) {
+	tests := []struct {
+		name   string
+		status upstream.Status
+		want   string
+	}{
+		{"behind", upstream.Status{Ref: "origin/review", Behind: 3}, upstreamBehindIcon + "3"},
+		{"ahead", upstream.Status{Ref: "origin/review", Ahead: 2}, upstreamAheadIcon + "2"},
+		// Both counts, because the choice of what to do about it depends on them.
+		{"diverged", upstream.Status{Ref: "origin/review", Behind: 3, Ahead: 2}, upstreamDivergedIcon + "3/2"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			plain, styled := syncBadge(tt.status, lipgloss.NoColor{})
+			require.Equal(t, tt.want, plain)
+			require.NotEmpty(t, styled)
+		})
+	}
+}
+
+// The two halves of every badge in this file have to stay in step: plain is what
+// the row subtracts from the branch name's width budget, so a styled span wider
+// than its plain twin overflows the pane.
+func TestSyncBadgeWidthMatchesItsPlainForm(t *testing.T) {
+	for _, status := range []upstream.Status{
+		{Ref: "origin/review", Behind: 12},
+		{Ref: "origin/review", Ahead: 4},
+		{Ref: "origin/review", Behind: 12, Ahead: 4},
+	} {
+		plain, styled := syncBadge(status, lipgloss.NoColor{})
+		require.Equal(t, runewidth.StringWidth(plain), lipgloss.Width(styled))
+	}
+}
+
+// A stale checkout makes everything else the row says about the branch a
+// statement about the wrong commit, so the badge outlives the CI verdict as the
+// pane narrows.
+func TestNarrowRowKeepsTheSyncBadgeOverTheCIVerdict(t *testing.T) {
+	r, inst := newTestRenderer(t, 30, "a-very-long-branch-name-that-cannot-fit", ci.Status{State: ci.StateSuccess, PRNumber: 4473})
+	inst.SetUpstreamStatus(upstream.Status{Ref: "origin/review", Behind: 3})
+
+	line := branchLineOf(t, r.Render(inst, 1, false, false, false))
+
+	require.Contains(t, line, upstreamBehindIcon+"3")
+	require.NotContains(t, line, "#4473")
+}
+
+// Same contract as the CI badge: the row reserves the width it declares, so a
+// badge must cost the line nothing. Compared against the no-badge baseline for
+// the reason given on TestRenderCIBadgeDoesNotChangeLineWidth.
+func TestRenderSyncBadgeDoesNotChangeLineWidth(t *testing.T) {
+	const longBranch = "a-very-long-branch-name-that-cannot-possibly-fit-on-one-line"
+
+	badged := []upstream.Status{
+		{Ref: "origin/review", Behind: 1},
+		{Ref: "origin/review", Ahead: 9},
+		{Ref: "origin/review", Behind: 128, Ahead: 64},
+	}
+
+	for _, width := range []int{20, 30, 40, 60, 80, 120} {
+		for _, ciStatus := range []ci.Status{{}, {State: ci.StateSuccess, PRNumber: 123456}} {
+			base, baseInst := newTestRenderer(t, width, longBranch, ciStatus)
+			baseWidth := lipgloss.Width(branchLineOf(t, base.Render(baseInst, 1, false, false, false)))
+
+			for _, status := range badged {
+				r, inst := newTestRenderer(t, width, longBranch, ciStatus)
+				inst.SetUpstreamStatus(status)
+				line := branchLineOf(t, r.Render(inst, 1, false, false, false))
+				require.Equal(t, baseWidth, lipgloss.Width(line),
+					"width %d, status %+v: badge changed the line width", width, status)
+				require.Contains(t, line, branchIcon+" "+runewidth.Truncate(longBranch, 3, ""),
+					"width %d, status %+v: branch name vanished entirely", width, status)
+			}
+		}
+	}
 }

@@ -62,6 +62,12 @@ type Config struct {
 	// written before the feature existed has no such key, so nil must not read as
 	// false or the feature would be invisible on upgrade.
 	GitHubCIStatus *bool `json:"github_ci_status,omitempty"`
+	// UpstreamStatus controls the badge saying a session's branch is behind or
+	// diverged from its remote counterpart, and the key that updates it. Nil
+	// means enabled, for the same upgrade reason as GitHubCIStatus. Switch it off
+	// on a metered or offline connection: it is the one feature here that fetches
+	// from the network on a timer.
+	UpstreamStatus *bool `json:"upstream_status,omitempty"`
 	// Dev describes the development stack a session can run. Nil disables the
 	// feature: there is no sensible default command for an arbitrary repository,
 	// and guessing one would run something unexpected in the worktree.
@@ -132,6 +138,12 @@ func (d *DevConfig) ReadyTimeoutSecs() int {
 // CIStatusEnabled reports whether the GitHub CI status badge should be shown.
 func (c *Config) CIStatusEnabled() bool {
 	return c.GitHubCIStatus == nil || *c.GitHubCIStatus
+}
+
+// UpstreamStatusEnabled reports whether a session's standing against its remote
+// branch should be tracked and shown.
+func (c *Config) UpstreamStatusEnabled() bool {
+	return c.UpstreamStatus == nil || *c.UpstreamStatus
 }
 
 // GetProgram returns the program to run. If Profiles is non-empty and

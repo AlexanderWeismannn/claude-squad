@@ -5,6 +5,7 @@ import (
 	"adroit/session/ci"
 	"adroit/session/git"
 	"adroit/session/tmux"
+	"adroit/session/upstream"
 	"errors"
 	"path/filepath"
 
@@ -83,6 +84,11 @@ type Instance struct {
 	// persisted: a verdict from a previous run of cs would be arbitrarily stale,
 	// and a fresh one arrives within a tick or two of startup.
 	ciStatus ci.Status
+
+	// upstreamStatus is how Branch stands against its remote counterpart. Not
+	// persisted, for the same reason: a count from a previous run describes a
+	// remote that has since moved.
+	upstreamStatus upstream.Status
 
 	// activity is what this session's agent is doing, read off its own interface
 	// rather than inferred from whether the pane changed. Not persisted, for the
@@ -793,6 +799,18 @@ func (i *Instance) SetCIStatus(status ci.Status) {
 // GetCIStatus returns the last known CI verdict for this instance's branch.
 func (i *Instance) GetCIStatus() ci.Status {
 	return i.ciStatus
+}
+
+// SetUpstreamStatus records how this instance's branch stands against its
+// remote counterpart. Should be called from the main event loop to avoid data
+// races with View.
+func (i *Instance) SetUpstreamStatus(status upstream.Status) {
+	i.upstreamStatus = status
+}
+
+// GetUpstreamStatus returns the last known standing against the remote.
+func (i *Instance) GetUpstreamStatus() upstream.Status {
+	return i.upstreamStatus
 }
 
 // SetActivity records what the agent is doing, and notes the moment it stops.

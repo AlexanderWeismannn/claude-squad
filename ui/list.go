@@ -5,6 +5,7 @@ import (
 	"adroit/session"
 	"adroit/session/ci"
 	"adroit/session/dev"
+	"adroit/session/upstream"
 	"adroit/theme"
 	"errors"
 	"fmt"
@@ -73,6 +74,20 @@ const (
 	// it has to share no shape with the ticks, circles and diamonds beside it,
 	// which is what lets the row be read by silhouette rather than by colour.
 	ciCommentIcon = "❞"
+)
+
+// Upstream icons. A session's worktree is a checkout nothing updates on its own,
+// so these say what has happened to the branch on the remote since: commits to
+// take (behind), commits not yet pushed (ahead), or a history that has parted
+// company with ours (diverged, typically an upstream force-push).
+//
+// Plain arrows, and not the emoji-presentation forms: like the pull-request
+// markers, a glyph the terminal draws two cells wide while runewidth measures
+// one desynchronises the width accounting this line depends on.
+const (
+	upstreamBehindIcon   = "↓"
+	upstreamAheadIcon    = "↑"
+	upstreamDivergedIcon = "⇅"
 )
 
 var readyStyle, addedLinesStyle, removedLinesStyle lipgloss.Style
@@ -410,6 +425,40 @@ func feedbackMarker(status ci.Status) (icon string, style lipgloss.Style) {
 	}
 }
 
+// syncBadge renders how far a session's branch has drifted from its remote
+// counterpart, plain for width accounting and styled for display -- the same
+// contract as ciBadge, and the same requirement that the two stay in step.
+//
+// Empty for a branch that is level with its remote, or has none, which is the
+// ordinary state of a session doing its own work. The badge is a notification,
+// so a row only grows one when there is something to do about it.
+//
+// Behind is warning-coloured and diverged is danger-coloured because both mean
+// the code on screen is not the code on the branch. Ahead alone is dim: it is
+// the normal condition of a session mid-task, and colouring it would nag about
+// every unpushed commit.
+func syncBadge(status upstream.Status, bg lipgloss.TerminalColor) (plain, styled string) {
+	var style lipgloss.Style
+	switch {
+	case !status.Tracked():
+		return "", ""
+	case status.Diverged():
+		// Both counts, because which way to reconcile depends on them: it is the
+		// only state where updating means discarding something.
+		plain = fmt.Sprintf("%s%d/%d", upstreamDivergedIcon, status.Behind, status.Ahead)
+		style = removedLinesStyle
+	case status.Behind > 0:
+		plain = fmt.Sprintf("%s%d", upstreamBehindIcon, status.Behind)
+		style = ciPendingStyle
+	case status.Ahead > 0:
+		plain = fmt.Sprintf("%s%d", upstreamAheadIcon, status.Ahead)
+		style = pausedStyle
+	default:
+		return "", ""
+	}
+	return plain, style.Background(bg).Render(plain)
+}
+
 // branchEchoesTitle reports whether a branch name says nothing the title above
 // it has not already said.
 //
@@ -642,6 +691,14 @@ func (r *InstanceRenderer) Render(i *session.Instance, idx int, selected bool, h
 	if ciWidth > 0 {
 		ciWidth += 2 // the spaces either side of the badge in branchLine
 	}
+	// The upstream badge is reserved the same way, and separately, because it
+	// outranks the verdict when neither fits: a stale checkout makes every other
+	// thing the row says about the branch a statement about the wrong commit.
+	syncPlain, syncStyled := syncBadge(i.GetUpstreamStatus(), descS.GetBackground())
+	syncWidth := runewidth.StringWidth(syncPlain)
+	if syncWidth > 0 {
+		syncWidth++ // the space before the badge in branchLine
+	}
 	// Up to a point: the branch name is the row's identity and the badge is an
 	// extra, so on a pane too narrow for both it is the badge that gives way.
 	// Otherwise a 20-column list renders an icon, an ellipsis and no name at all.
@@ -649,10 +706,14 @@ func (r *InstanceRenderer) Render(i *session.Instance, idx int, selected bool, h
 	// keeps the whole line -- which is the point of dropping the echo above.
 	// The guard protects a branch NAME. A repo label standing in for one is not
 	// that, and a short label would otherwise drop the badge for nothing.
-	if !branchIsEcho && branch != "" && visibleBranchWidth(branch, remainingWidth-ciWidth) < minBranchWidth {
+	if !branchIsEcho && branch != "" && visibleBranchWidth(branch, remainingWidth-ciWidth-syncWidth) < minBranchWidth {
 		ciStyled, ciWidth = "", 0
+		// Still no room with the verdict gone, so the branch takes the line back.
+		if visibleBranchWidth(branch, remainingWidth-syncWidth) < minBranchWidth {
+			syncStyled, syncWidth = "", 0
+		}
 	}
-	remainingWidth -= ciWidth
+	remainingWidth -= ciWidth + syncWidth
 
 	// Don't show branch if there's no space for it. Or show ellipsis if it's too long.
 	branchWidth := runewidth.StringWidth(branch)
@@ -672,6 +733,11 @@ func (r *InstanceRenderer) Render(i *session.Instance, idx int, selected bool, h
 	spaces := ""
 	if remainingWidth > 0 {
 		spaces = strings.Repeat(" ", remainingWidth)
+	}
+
+	syncSegment := ""
+	if syncStyled != "" {
+		syncSegment = lipgloss.Style{}.Background(descS.GetBackground()).Render(" ") + syncStyled
 	}
 
 	ciSegment := ""
@@ -698,7 +764,7 @@ func (r *InstanceRenderer) Render(i *session.Instance, idx int, selected bool, h
 	// A space after the branch glyph, not a hyphen: "Ꮧ-TASK-5636" reads as though
 	// the hyphen were part of the branch name. Still two literal characters, so
 	// the width reserved for them above is unchanged.
-	branchLine := fmt.Sprintf("%s %s %s%s%s%s", strings.Repeat(" ", len(prefix)), rowIcon, branch, spaces, ciSegment, diff)
+	branchLine := fmt.Sprintf("%s %s %s%s%s%s%s", strings.Repeat(" ", len(prefix)), rowIcon, branch, spaces, syncSegment, ciSegment, diff)
 
 	// join title and subtitle
 	text := lipgloss.JoinVertical(
@@ -1031,6 +1097,11 @@ func BadgeLegend() []string {
 			pair(ciMergedStyle, ciMergedIcon, "merged"),
 			pair(pausedStyle, ciClosedIcon, "closed"),
 			pair(pausedStyle, ciNoPRIcon, "no PR"),
+		}, sep),
+		strings.Join([]string{
+			pair(ciPendingStyle, upstreamBehindIcon, "behind the remote"),
+			pair(removedLinesStyle, upstreamDivergedIcon, "diverged from it"),
+			pair(pausedStyle, upstreamAheadIcon, "commits not pushed"),
 		}, sep),
 		strings.Join([]string{
 			pair(addedLinesStyle, ciApprovedIcon, "approved"),

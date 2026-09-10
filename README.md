@@ -96,6 +96,8 @@ The menu at the bottom of the screen shows what is available in the current cont
 - `c` — checkout: commit, then pause the session and remove its worktree
 - `r` — resume a paused session
 - `g` — open the session's pull request in a browser
+- `u` — update: bring in the commits pushed to the branch since the worktree was
+  created. Offered only on a row whose badge says there are some
 - `t` — change the colour theme
 - `?` — help
 
@@ -109,6 +111,24 @@ The menu at the bottom of the screen shows what is available in the current cont
 
 Adroit stores its configuration in `~/.adroit/config.json`, and its worktrees in
 `~/.adroit/worktrees`. Find the exact paths with `adroit debug`.
+
+#### Upstream tracking
+
+A worktree is a checkout that nothing updates on its own, so a session opened to
+review a branch someone else is still pushing to quietly goes out of date. Adroit
+fetches each session's repository at most once a minute and marks the rows that
+have drifted: `↓3` for commits waiting on the remote, `⇅3/1` for a history that
+has parted company with it (an upstream force-push, usually), and a dim `↑2` for
+commits of your own that are not pushed. `u` clears the first two — a
+fast-forward, or, for a divergence, a reset that discards the local commits after
+naming how many. Both ask first.
+
+It is the one feature that touches the network on a timer, so it can be switched
+off:
+
+```json
+{ "upstream_status": false }
+```
 
 #### Themes
 
@@ -151,6 +171,8 @@ The worktree and tmux foundation is claude-squad's. On top of it:
 - **A readable instance list on a dark terminal**, with named glyphs
 - **GitHub CI verdict, pull-request state and mergeability** on each row, and
   `g` to open the pull request
+- **Upstream drift on each row**, and `u` to fast-forward or reset a worktree
+  onto the branch as it now stands on the remote
 - **Each row labelled with the branch its worktree actually has checked out**,
   rather than the one it was created with
 - **Sessions that start on an existing branch**, named after that branch

@@ -10,6 +10,7 @@ import (
 	"adroit/session/dev"
 	"adroit/session/git"
 	"adroit/session/tmux"
+	"adroit/session/upstream"
 	"adroit/theme"
 	"adroit/ui"
 	"adroit/ui/overlay"
@@ -277,7 +278,8 @@ func (m *home) Init() tea.Cmd {
 			return previewTickMsg{}
 		},
 		tickUpdateMetadataCmd(
-			m.snapshotActiveInstances(), m.list.GetSelectedInstance(), m.appConfig.CIStatusEnabled(), m.devStack),
+			m.snapshotActiveInstances(), m.list.GetSelectedInstance(),
+			m.appConfig.CIStatusEnabled(), m.appConfig.UpstreamStatusEnabled(), m.devStack),
 	)
 }
 
@@ -385,11 +387,22 @@ func (m *home) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				r.instance.SetDiffStats(r.diffStats)
 			}
 			r.instance.SetCIStatus(r.ciStatus)
+			r.instance.SetUpstreamStatus(r.upstream)
 			r.instance.SetCurrentBranch(r.currentBranch)
 		}
 		m.syncDevBadge()
 		return m, tickUpdateMetadataCmd(
-			m.snapshotActiveInstances(), m.list.GetSelectedInstance(), m.appConfig.CIStatusEnabled(), m.devStack)
+			m.snapshotActiveInstances(), m.list.GetSelectedInstance(),
+			m.appConfig.CIStatusEnabled(), m.appConfig.UpstreamStatusEnabled(), m.devStack)
+	case runUpdateMsg:
+		return m, runUpdateCmd(msg)
+	case updateDoneMsg:
+		// No message on success: the badge clearing on the next tick is the
+		// report, and it is the thing that was being complained about.
+		if msg.err != nil {
+			return m, tea.Batch(m.instanceChanged(), m.handleError(msg.err))
+		}
+		return m, m.instanceChanged()
 	case tea.MouseMsg:
 		// Handle mouse wheel events for scrolling the diff/preview pane
 		if msg.Action == tea.MouseActionPress {
@@ -997,6 +1010,8 @@ func (m *home) handleKeyPress(msg tea.KeyMsg) (mod tea.Model, cmd tea.Cmd) {
 			m.instanceChanged()
 		})
 		return m, nil
+	case keys.KeyUpdate:
+		return m, m.updateFromRemote()
 	case keys.KeyDev:
 		return m, m.startDevStack()
 	case keys.KeyDevStop:
@@ -1325,9 +1340,29 @@ type instanceMetaResult struct {
 	pane      tmux.PaneState
 	diffStats *git.DiffStats
 	ciStatus  ci.Status
+	upstream  upstream.Status
 	// currentBranch is "" when the worktree's HEAD could not be resolved, which
 	// the instance reads as "keep the recorded name".
 	currentBranch string
+}
+
+// runUpdateMsg asks the update loop to start bringing a worktree up to date.
+//
+// The confirmation overlay runs its action on the main thread, so the action
+// itself cannot do the work: a fetch and a merge are seconds of network and disk
+// during which the interface would be frozen. It returns this instead, and the
+// loop turns it into a background command.
+type runUpdateMsg struct {
+	instance *session.Instance
+	// reset discards the worktree's own commits and takes the remote's history
+	// wholesale, which is the only way past a divergence.
+	reset bool
+}
+
+// updateDoneMsg is sent when a worktree has been brought up to date, or failed
+// to be.
+type updateDoneMsg struct {
+	err error
 }
 
 // metadataUpdateDoneMsg is sent when the background metadata update completes.
@@ -1372,7 +1407,7 @@ func (m *home) snapshotActiveInstances() []*session.Instance {
 // Only the selected instance gets a full diff (with Content); the rest get a
 // lightweight numstat-only summary. This keeps per-instance memory bounded
 // since the diff pane only ever renders the selected one.
-func tickUpdateMetadataCmd(active []*session.Instance, selected *session.Instance, ciEnabled bool, stack *dev.Stack) tea.Cmd {
+func tickUpdateMetadataCmd(active []*session.Instance, selected *session.Instance, ciEnabled, upstreamEnabled bool, stack *dev.Stack) tea.Cmd {
 	return func() tea.Msg {
 		time.Sleep(500 * time.Millisecond)
 
@@ -1402,6 +1437,9 @@ func tickUpdateMetadataCmd(active []*session.Instance, selected *session.Instanc
 				}
 				if ciEnabled {
 					r.ciStatus = ciStatusFor(instance)
+				}
+				if upstreamEnabled {
+					r.upstream = upstreamStatusFor(instance)
 				}
 				// One cheap `git rev-parse` beside the diff this tick already
 				// computes, which is far the more expensive of the two.
@@ -1509,6 +1547,80 @@ func (m *home) cancelPromptOverlay() tea.Cmd {
 			return nil
 		},
 	)
+}
+
+// updateFromRemote brings the selected session's worktree up to date with the
+// branch as it stands on the remote, behind a confirmation.
+//
+// A worktree is created once and never moves again on its own, so a session
+// opened to review a branch someone is still pushing to reads an older and older
+// copy of it. This is the way out, and the badge on the row is what asks for it.
+//
+// The confirmation is not ceremony: a fast-forward lands somebody else's commits
+// in a tree an agent may be working in, and the diverged case discards commits
+// outright. Both are stated in the prompt, counted, before anything happens.
+func (m *home) updateFromRemote() tea.Cmd {
+	selected := m.list.GetSelectedInstance()
+	if selected == nil || selected.Status == session.Loading {
+		return nil
+	}
+	if !m.appConfig.UpstreamStatusEnabled() {
+		return m.handleError(fmt.Errorf(`upstream tracking is off — remove "upstream_status": false from the config to use u`))
+	}
+	// The user's own checkout, shared with every other session on the repo and
+	// possibly holding uncommitted work. Moving it from a list of sessions would
+	// be action at a distance.
+	if selected.NoWorktree() {
+		return m.handleError(fmt.Errorf("%q runs in the repo itself — pull it yourself", selected.Title))
+	}
+
+	status := selected.GetUpstreamStatus()
+	switch {
+	case !status.Tracked():
+		return m.handleError(fmt.Errorf("%q has no branch on the remote yet — push it first with p", selected.Title))
+	case status.Diverged():
+		// A force-push upstream, in the ordinary case: no merge can reconcile the
+		// two histories, so the only way to the remote's version is to abandon
+		// ours. Named in full, since it is the one action here that loses work.
+		message := fmt.Sprintf("[!] %s diverged: %d commit(s) here are not on it.\nReset '%s' to the remote and discard them?",
+			status.Ref, status.Ahead, selected.Title)
+		return m.confirmAction(message, func() tea.Msg {
+			return runUpdateMsg{instance: selected, reset: true}
+		})
+	case !status.Stale():
+		return m.handleError(fmt.Errorf("%q is already up to date with %s", selected.Title, status.Ref))
+	default:
+		message := fmt.Sprintf("[!] Pull %d new commit(s) from %s into '%s'?",
+			status.Behind, status.Ref, selected.Title)
+		return m.confirmAction(message, func() tea.Msg {
+			return runUpdateMsg{instance: selected}
+		})
+	}
+}
+
+// runUpdateCmd performs the fetch and the fast-forward (or reset) off the event
+// loop.
+//
+// It re-reads the counts from the freshly fetched refs rather than trusting the
+// badge that prompted it: the badge is up to a minute old, and a merge decided
+// from a stale count is exactly the mistake this feature exists to prevent.
+func runUpdateCmd(msg runUpdateMsg) tea.Cmd {
+	return func() tea.Msg {
+		worktree, err := msg.instance.GetGitWorktree()
+		if err != nil {
+			return updateDoneMsg{err: err}
+		}
+		repoPath, worktreePath := worktree.GetRepoPath(), worktree.GetWorktreePath()
+		if msg.reset {
+			_, err = upstream.Reset(repoPath, worktreePath, msg.instance.Branch)
+		} else {
+			_, err = upstream.Pull(repoPath, worktreePath, msg.instance.Branch)
+		}
+		if err != nil {
+			return updateDoneMsg{err: fmt.Errorf("could not update %q: %w", msg.instance.Title, err)}
+		}
+		return updateDoneMsg{}
+	}
 }
 
 // confirmAction shows a confirmation modal and stores the action to execute on confirm
@@ -1659,4 +1771,23 @@ func ciStatusFor(instance *session.Instance) ci.Status {
 	// The recorded branch is only the fallback: ci resolves the worktree's actual
 	// HEAD, so a session whose branch was renamed or switched still finds its PR.
 	return ci.Get(worktree.GetRepoPath(), worktree.GetWorktreePath(), instance.Branch)
+}
+
+// upstreamStatusFor returns the cached standing of an instance's branch against
+// its remote counterpart. Non-blocking by the same contract as ciStatusFor, and
+// for the same reason: it shares the tick that computes the diffs.
+func upstreamStatusFor(instance *session.Instance) upstream.Status {
+	// A session running in the repository itself is measured too, against
+	// whatever its checkout has on HEAD. The row is not offered the key that
+	// moves it -- that checkout is the user's, shared with every other session on
+	// the repo -- but "your master is ten commits behind" is worth knowing, and
+	// this is the only place it would be said.
+	if instance.NoWorktree() {
+		return upstream.Get(instance.Path, instance.Path, "")
+	}
+	worktree, err := instance.GetGitWorktree()
+	if err != nil {
+		return upstream.Status{}
+	}
+	return upstream.Get(worktree.GetRepoPath(), worktree.GetWorktreePath(), instance.Branch)
 }

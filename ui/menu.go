@@ -223,6 +223,14 @@ func (m *Menu) addInstanceOptions() {
 		actionGroup = append(actionGroup, keys.KeyOpenPR)
 	}
 
+	// Offered only when there is something to bring in, which makes the key the
+	// prompt as well as the action: a row wearing the behind or diverged badge is
+	// also the only row that advertises the key that clears it. Ahead-only does
+	// not count -- there is nothing to update FROM, and pushing is p.
+	if m.canUpdate() {
+		actionGroup = append(actionGroup, keys.KeyUpdate)
+	}
+
 	// Offered only when a stack is configured at all. With no "dev" block the key
 	// can do nothing but explain itself, and a menu entry is a promise.
 	if m.devEnabled && m.instance != nil && m.instance.DevDir() != "" {
@@ -262,6 +270,19 @@ func (m *Menu) addInstanceOptions() {
 // act on.
 func (m *Menu) canOpenPR() bool {
 	return m.instance != nil && m.instance.GetCIStatus().PRNumber > 0
+}
+
+// canUpdate reports whether the selected session's branch has commits waiting on
+// the remote.
+//
+// A worktree is the only thing that can be updated: a session running in the
+// repository itself shares the user's own checkout, and moving that under them
+// from here is not this key's business.
+func (m *Menu) canUpdate() bool {
+	if m.instance == nil || m.instance.NoWorktree() || m.instance.Status == session.Paused {
+		return false
+	}
+	return m.instance.GetUpstreamStatus().Stale()
 }
 
 // SetSize sets the width of the window. The menu will be centered horizontally within this width.
