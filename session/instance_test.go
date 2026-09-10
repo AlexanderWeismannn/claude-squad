@@ -290,6 +290,37 @@ func TestSetActivityStampsOnlyTheTransitionToIdle(t *testing.T) {
 	require.True(t, inst.DoneAt().IsZero())
 }
 
+// The row shows how long a session has been quiet, which needs a stamp that
+// outlives the acknowledgement doneAt does not: a finish you have already
+// looked at is still a session that has done nothing for an hour.
+func TestLastActiveOutlivesTheFinishMark(t *testing.T) {
+	inst := &Instance{Title: "a-session", Path: t.TempDir(), Program: "echo", noWorktree: true}
+	require.True(t, inst.LastActiveAt().IsZero(), "a session that has done nothing claims no age")
+
+	inst.SetActivity(ActivityWorking, 0)
+	working := inst.LastActiveAt()
+	require.False(t, working.IsZero())
+
+	// Going idle is not activity, so the stamp stays where the work left it.
+	inst.SetActivity(ActivityIdle, 0)
+	inst.Acknowledge()
+	require.Equal(t, working, inst.LastActiveAt())
+
+	// A program whose interface cannot be read reports only through its status,
+	// and a pane that moved is the one piece of evidence it is doing anything.
+	inst.SetStatus(Running)
+	require.True(t, inst.LastActiveAt().After(working))
+	running := inst.LastActiveAt()
+	inst.SetStatus(Ready)
+	require.Equal(t, running, inst.LastActiveAt())
+
+	// And it survives a restart, or every row would read as ageless for as long
+	// as it took each session to do something again.
+	restored, err := FromInstanceData(inst.ToInstanceData())
+	require.NoError(t, err)
+	require.Equal(t, running, restored.LastActiveAt())
+}
+
 // The diff is the most expensive thing the interface does -- two git
 // subprocesses, measured at 20ms per session -- so what counts as stale is
 // load-bearing rather than a detail.

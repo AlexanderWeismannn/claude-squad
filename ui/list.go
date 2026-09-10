@@ -5,6 +5,7 @@ import (
 	"adroit/session"
 	"adroit/session/ci"
 	"adroit/session/dev"
+	"adroit/session/git"
 	"adroit/session/upstream"
 	"adroit/theme"
 	"errors"
@@ -148,15 +149,21 @@ func applyListTheme() {
 		Foreground(theme.Color(theme.AccentText)).
 		Bold(true)
 	namingPlaceholderStyle = lipgloss.NewStyle().Foreground(theme.Color(theme.Muted)).Italic(true)
+	ageStyle = lipgloss.NewStyle().Foreground(theme.Color(theme.Subtle))
 	// The caret is the one thing on the row that has to be found instantly, so it
 	// takes the accent rather than the row's own foreground.
 	namingCursorStyle = lipgloss.NewStyle().Foreground(theme.Color(theme.Accent)).Bold(true)
 
+	// No vertical padding on either line. A session used to cost five rows -- a
+	// blank, the title, the branch, a blank, and the separator String() writes
+	// between rows -- so a forty-row pane held seven sessions and hid the rest
+	// behind a scroll marker. Two rows and the separator is three, and the
+	// selection bar is still an unmistakable block against the rows either side.
 	titleStyle = lipgloss.NewStyle().
-		Padding(1, 1, 0, 1).
+		Padding(0, 1, 0, 1).
 		Foreground(theme.Color(theme.Text))
 	listDescStyle = lipgloss.NewStyle().
-		Padding(0, 1, 1, 1).
+		Padding(0, 1, 0, 1).
 		Foreground(theme.Color(theme.Muted))
 
 	selectedBg = theme.Color(theme.SelectionBg)
@@ -164,14 +171,14 @@ func applyListTheme() {
 	selectionAccent = theme.Color(theme.Accent)
 
 	selectedTitleStyle = lipgloss.NewStyle().
-		Padding(1, 1, 0, 0).
+		Padding(0, 1, 0, 0).
 		Border(accentBorder, false, false, false, true).
 		BorderForeground(selectionAccent).
 		BorderBackground(selectedBg).
 		Background(selectedBg).
 		Foreground(selectedFg)
 	selectedDescStyle = lipgloss.NewStyle().
-		Padding(0, 1, 1, 0).
+		Padding(0, 1, 0, 0).
 		Border(accentBorder, false, false, false, true).
 		BorderForeground(selectionAccent).
 		BorderBackground(selectedBg).
@@ -238,6 +245,13 @@ func (l *List) SetSessionPreviewSize(width, height int) (err error) {
 	return
 }
 
+// SetBranchNaming carries the rules that turn a session's name into its branch,
+// so a row can show the branch it will get before it has one.
+func (l *List) SetBranchNaming(prefix string, preserveCase bool) {
+	l.renderer.branchPrefix = prefix
+	l.renderer.preserveBranchCase = preserveCase
+}
+
 // SetNaming marks the list as taking a new session's name, and carries the
 // branch that name would produce.
 func (l *List) SetNaming(naming bool, branchPreview string) {
@@ -272,6 +286,13 @@ type InstanceRenderer struct {
 	// always the last one.
 	naming        bool
 	branchPreview string
+
+	// branchPrefix and preserveBranchCase are the rules a session's name is put
+	// through to get its branch, so a row can show the branch it is going to get
+	// before it has one. Held rather than looked up because the config lives in
+	// app and the renderer runs every frame.
+	branchPrefix       string
+	preserveBranchCase bool
 
 	spinner *spinner.Model
 	width   int
@@ -309,9 +330,12 @@ const (
 	// typed it previewed nothing -- a blank band under the cursor that read as a
 	// half-drawn row rather than as a field waiting for input.
 	namingBranchHint = "branch appears as you type"
+	// notStartedNote stands in on a session that has no branch to preview --
+	// its name already says everything the branch would.
+	notStartedNote = "not started"
 )
 
-var namingPlaceholderStyle, namingCursorStyle lipgloss.Style
+var namingPlaceholderStyle, namingCursorStyle, ageStyle lipgloss.Style
 
 // padTo fills a cell out to width with spaces that carry the row's background.
 //
@@ -500,6 +524,88 @@ func branchEchoesTitle(branch, title string) bool {
 	return strings.HasSuffix(strings.ToLower(branch), strings.ToLower(title))
 }
 
+// elision is the one-cell mark left where a name was cut.
+const elision = "…"
+
+// elideMiddle cuts a name to width by taking it out of the middle.
+//
+// The end of a session name is the half that identifies it: every branch on a
+// ticketed repository begins "TASK-", so cutting the tail turned six rows into
+// "TASK-5901-signals-de…", "TASK-5902-relationship…" -- distinguishable only by
+// counting characters. The head places the name, the tail says which one it is,
+// and both survive this.
+func elideMiddle(s string, width int) string {
+	full := runewidth.StringWidth(s)
+	if width <= 0 {
+		return ""
+	}
+	if full <= width {
+		return s
+	}
+	mark := runewidth.StringWidth(elision)
+	if width <= mark {
+		return runewidth.Truncate(s, width, "")
+	}
+	// The head keeps the odd column: a name is read from the front, and with two
+	// characters to give away the first is worth more than the last.
+	room := width - mark
+	for tail := room / 2; tail >= 0; tail-- {
+		out := runewidth.Truncate(s, room-tail, "") + elision
+		if tail > 0 {
+			out += runewidth.TruncateLeft(s, full-tail, "")
+		}
+		// A double-width rune straddling either cut can overshoot the budget by a
+		// column. Give the tail back a character rather than the whole row a
+		// misaligned edge.
+		if runewidth.StringWidth(out) <= width {
+			return out
+		}
+	}
+	return runewidth.Truncate(s, width, "")
+}
+
+// shortAge renders how long a session has been quiet, in the fewest characters
+// that still say it. Empty under a minute: a row that changed seconds ago is
+// either still spinning or wearing the just-finished chip, and "0m" on every
+// other row would be noise on the one axis the list is scanned along.
+func shortAge(d time.Duration) string {
+	switch {
+	case d < time.Minute:
+		return ""
+	case d < time.Hour:
+		return fmt.Sprintf("%dm", int(d.Minutes()))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%dh", int(d.Hours()))
+	default:
+		return fmt.Sprintf("%dd", int(d.Hours()/24))
+	}
+}
+
+// rowAge is the quiet-for mark at the right of a row's title, and the width it
+// costs -- including the space that separates it from the name.
+//
+// Only on a row that has stopped. A spinning row is saying "now" already, and
+// the number would be a second stale by the time it was read.
+func (r *InstanceRenderer) rowAge(i *session.Instance, beingNamed bool, bg lipgloss.TerminalColor) (string, int) {
+	if beingNamed || i.Status == session.Loading || i.Status == session.Running {
+		return "", 0
+	}
+	switch i.GetActivity() {
+	case session.ActivityWorking, session.ActivityShell:
+		return "", 0
+	}
+	at := i.LastActiveAt()
+	if at.IsZero() {
+		return "", 0
+	}
+	age := shortAge(r.clock().Sub(at))
+	if age == "" {
+		return "", 0
+	}
+	age = " " + age
+	return ageStyle.Background(bg).Render(age), runewidth.StringWidth(age)
+}
+
 // devBadge renders the development-stack mark for a row, and the width it costs.
 // The width is returned separately because the styled string carries ANSI codes
 // that runewidth would count as printable.
@@ -592,6 +698,9 @@ func (r *InstanceRenderer) Render(i *session.Instance, idx int, selected bool, h
 
 	beingNamed := r.naming && isLast
 	join, joinWidth := r.statusMark(i, beingNamed, titleS.GetBackground())
+	// How long the row has been quiet, taken out of the title's column like every
+	// other mark on the line.
+	age, ageWidth := r.rowAge(i, beingNamed, titleS.GetBackground())
 
 	// A session being named has to look like it is being named.
 	//
@@ -611,16 +720,13 @@ func (r *InstanceRenderer) Render(i *session.Instance, idx int, selected bool, h
 
 	// Cut the title if it's too long
 	_, devMarkBudget := r.devBadge(i, titleS.GetBackground())
-	widthAvail := r.width - 1 - joinWidth - devMarkBudget - runewidth.StringWidth(prefix) - 1
+	widthAvail := r.width - 1 - joinWidth - devMarkBudget - ageWidth - runewidth.StringWidth(prefix) - 1
 	if beingNamed {
 		// The cursor sits after the text and has to fit beside it.
 		widthAvail -= runewidth.StringWidth(namingCursor)
 	}
 	if widthAvail > 0 && runewidth.StringWidth(titleText) > widthAvail {
-		// runewidth.Truncate's budget INCLUDES the tail it appends, so subtracting
-		// the ellipsis here as well spent three columns of every truncated title on
-		// nothing: "TASK-5901-signals-de..." where "TASK-5901-signals-dedup" fit.
-		titleText = runewidth.Truncate(titleText, widthAvail, "...")
+		titleText = elideMiddle(titleText, widthAvail)
 	}
 	if showPlaceholder {
 		titleText = namingPlaceholderStyle.Background(titleS.GetBackground()).Render(titleText)
@@ -641,7 +747,8 @@ func (r *InstanceRenderer) Render(i *session.Instance, idx int, selected bool, h
 	gap := lipgloss.NewStyle().Background(titleS.GetBackground()).Render(" ")
 	title := titleS.Render(lipgloss.JoinHorizontal(
 		lipgloss.Left,
-		padTo(fmt.Sprintf("%s %s", prefix, titleText), r.width-1-joinWidth-devMarkWidth, titleS.GetBackground()),
+		padTo(fmt.Sprintf("%s %s", prefix, titleText), r.width-1-joinWidth-devMarkWidth-ageWidth, titleS.GetBackground()),
+		age,
 		devMark,
 		gap,
 		join,
@@ -709,6 +816,32 @@ func (r *InstanceRenderer) Render(i *session.Instance, idx int, selected bool, h
 	// While naming, the second line previews the branch the name will create --
 	// the one place the prefix and sanitising rules are visible before they have
 	// already been applied to a branch you are stuck with.
+	// An unstarted session has no branch to name, which left its second line
+	// blank -- half the row saying nothing, on rows that are now two lines tall.
+	// It has a name, though, and the branch that name will produce is derivable
+	// from it, so the line says what is coming instead of nothing at all.
+	// Only a session that has no branch at all: one whose name was dropped for
+	// echoing the title has a branch, and saying "not started" about it would be
+	// a statement about the wrong thing. Nor is a paused session unstarted -- it
+	// has run, and its own mark already says where it stands.
+	pendingBranch := false
+	if !beingNamed && branch == "" && !branchIsEcho && !i.Started() && !i.Paused() &&
+		i.Status != session.Paused && !i.NoWorktree() {
+		preview := git.PreviewBranchName(r.branchPrefix, r.preserveBranchCase, i.Title)
+		// An echo is no more worth showing here than it is on a started session.
+		if preview != "" && !branchEchoesTitle(preview, i.Title) {
+			branch, pendingBranch = preview, true
+			rowIcon = branchIcon
+		} else {
+			// Not a branch, so not the branch glyph: the note labels the session's
+			// state, and the width the icon would have taken stays spent so the
+			// line starts in the same column as every other row's.
+			branch, pendingBranch = notStartedNote, true
+			rowIcon = strings.Repeat(" ", runewidth.StringWidth(rowIcon))
+		}
+		branchIsEcho = false
+	}
+
 	showBranchHint := false
 	if beingNamed {
 		rowIcon = branchIcon
@@ -773,9 +906,7 @@ func (r *InstanceRenderer) Render(i *session.Instance, idx int, selected bool, h
 		if remainingWidth < 3 {
 			branch = ""
 		} else {
-			// The ellipsis comes out of this budget rather than being added to it,
-			// so the branch keeps every column the line actually has.
-			branch = runewidth.Truncate(branch, remainingWidth, "...")
+			branch = elideMiddle(branch, remainingWidth)
 		}
 	}
 	remainingWidth -= runewidth.StringWidth(branch)
@@ -788,6 +919,9 @@ func (r *InstanceRenderer) Render(i *session.Instance, idx int, selected bool, h
 	}
 
 	// Styled only now that its width has been counted and any truncation applied.
+	if pendingBranch && branch != "" {
+		branch = namingPlaceholderStyle.Background(descS.GetBackground()).Render(branch)
+	}
 	if showBranchHint && branch != "" {
 		branch = namingPlaceholderStyle.Background(descS.GetBackground()).Render(branch)
 	}

@@ -1087,10 +1087,10 @@ func TestTruncationSpendsTheWholeColumn(t *testing.T) {
 	var fits string
 	for n := 1; n < 200; n++ {
 		out := render(t, name(n), "b")
-		if strings.Contains(out, "...") {
+		if strings.Contains(out, elision) {
 			require.NotEmpty(t, fits, "no title ever fit at width %d", width)
 			require.Equal(t, runewidth.StringWidth(fits),
-				runewidth.StringWidth(strings.TrimSpace(lineContaining(t, out, "..."))),
+				runewidth.StringWidth(strings.TrimSpace(lineContaining(t, out, elision))),
 				"a cut title should fill the column the longest uncut one did")
 			break
 		}
@@ -1103,7 +1103,7 @@ func TestTruncationSpendsTheWholeColumn(t *testing.T) {
 	for n := 1; n < 200; n++ {
 		out := render(t, "s", name(n))
 		line := strings.TrimSpace(branchLineOf(t, out))
-		if strings.Contains(line, "...") {
+		if strings.Contains(line, elision) {
 			require.NotEmpty(t, branchFits, "no branch ever fit at width %d", width)
 			require.Equal(t, runewidth.StringWidth(branchFits), runewidth.StringWidth(line),
 				"a cut branch should fill the column the longest uncut one did")
@@ -1111,4 +1111,112 @@ func TestTruncationSpendsTheWholeColumn(t *testing.T) {
 		}
 		branchFits = line
 	}
+}
+
+// A session used to cost five rows: a blank, the title, the branch, a blank,
+// and the separator the list writes between rows. A forty-row pane held seven
+// sessions and hid the rest behind a scroll marker.
+func TestASessionCostsTwoRows(t *testing.T) {
+	r, inst := newTestRenderer(t, 80, "TASK-5901-signals", ci.Status{})
+	require.Equal(t, 2, lipgloss.Height(r.Render(inst, 1, false, false, false)),
+		"a row is a title and a branch line, with no padding of its own")
+	require.Equal(t, 2, lipgloss.Height(r.Render(inst, 1, true, false, false)),
+		"and the selected row is the same height as the rest")
+
+	// Which is what the list's own accounting has to see, or the window it picks
+	// would be computed against a height no row has.
+	l := newTestList("one", "two", "three")
+	l.SetSize(80, 40)
+	lines := strings.Split(plain(l.String()), "\n")
+	rowOf := func(name string) int {
+		for n, line := range lines {
+			if strings.Contains(line, name) {
+				return n
+			}
+		}
+		t.Fatalf("no row for %q", name)
+		return -1
+	}
+	require.Equal(t, 3, rowOf("two")-rowOf("one"), "three rows per session: title, branch, separator")
+	require.Equal(t, 3, rowOf("three")-rowOf("two"))
+}
+
+// With eight sessions on screen, which of them has been idle two minutes and
+// which two days is not visible anywhere -- and it is the first thing you want
+// to know when you come back to the list.
+func TestAQuietRowSaysHowLongItHasBeenQuiet(t *testing.T) {
+	r, inst := newTestRenderer(t, 80, "TASK-5901-signals", ci.Status{})
+	inst.Status = session.Ready
+	// Stamps the last-active moment, then leaves the session idle.
+	inst.SetActivity(session.ActivityWorking, 0)
+	inst.SetActivity(session.ActivityIdle, 0)
+	inst.Acknowledge()
+
+	at := func(d time.Duration) string {
+		r.now = func() time.Time { return time.Now().Add(d) }
+		return plain(lineContaining(t, r.Render(inst, 1, false, false, false), inst.Title))
+	}
+
+	require.NotContains(t, at(20*time.Second), "0m",
+		"a session that stopped seconds ago has nothing to say about it")
+	require.Contains(t, at(5*time.Minute), "5m")
+	require.Contains(t, at(3*time.Hour), "3h")
+	require.Contains(t, at(50*time.Hour), "2d")
+
+	// A row that is still working is saying "now" with its spinner, and a number
+	// beside it would be stale by the time it was read.
+	inst.SetActivity(session.ActivityWorking, 0)
+	require.NotContains(t, at(5*time.Minute), "5m")
+
+	// Nothing known, nothing claimed: a session restored from a state file
+	// written by an older build has no last-active time.
+	fresh, err := session.NewInstance(session.InstanceOptions{Title: "restored", Path: ".", Program: "echo"})
+	require.NoError(t, err)
+	fresh.Status = session.Ready
+	r.now = func() time.Time { return time.Now().Add(72 * time.Hour) }
+	age := regexp.MustCompile(`\b\d+[mhd]\b`)
+	require.NotRegexp(t, age, plain(lineContaining(t, r.Render(fresh, 1, false, false, false), fresh.Title)),
+		"an unknown last-active time must not render as an age")
+}
+
+// Every branch on a ticketed repository begins the same way, so cutting the
+// tail left rows distinguishable only by counting characters.
+func TestALongNameIsCutInTheMiddle(t *testing.T) {
+	r, inst := newTestRenderer(t, 46, "b", ci.Status{})
+	require.NoError(t, inst.SetTitle("TASK-5901-signals-dedup-summary-key-rework"))
+
+	line := plain(lineContaining(t, r.Render(inst, 1, false, false, false), elision))
+	require.Contains(t, line, "TASK-5901", "the head places the name")
+	require.Contains(t, line, "rework", "and the tail says which one it is")
+
+	// The cut is inside the name, not at either end of it.
+	require.NotEqual(t, elision, string([]rune(strings.TrimSpace(line))[0]))
+	require.False(t, strings.HasSuffix(strings.TrimSpace(line), elision))
+}
+
+// A session that has not started yet has no branch, which left half of its row
+// blank. It has a name, and the branch that name will produce follows from it.
+func TestAnUnstartedRowSaysWhatItsBranchWillBe(t *testing.T) {
+	render := func(t *testing.T, title string) string {
+		t.Helper()
+		sp := spinner.New()
+		l := NewList(&sp, false)
+		l.SetBranchNaming("TASK-", false)
+		inst, err := session.NewInstance(session.InstanceOptions{Title: title, Path: ".", Program: "echo"})
+		require.NoError(t, err)
+		l.renderer.setWidth(80)
+		return plain(l.renderer.Render(inst, 1, false, false, false))
+	}
+
+	// The rules are worth showing where they change the name: spaces become
+	// dashes and the prefix goes on the front, so the branch is not the title.
+	require.Contains(t, render(t, "Signals Dedup"), branchIcon+" task-signals-dedup",
+		"the branch the name will create belongs on the line that previews branches")
+
+	// And not where they do not: a preview that only restates the title is held
+	// to the same rule a started session's branch is.
+	echoed := lineContaining(t, render(t, "TASK-5901"), notStartedNote)
+	require.NotContains(t, echoed, "TASK-5901", "an echoed preview says nothing")
+	require.NotContains(t, echoed, branchIcon,
+		"the note is not a branch and must not wear the branch glyph")
 }

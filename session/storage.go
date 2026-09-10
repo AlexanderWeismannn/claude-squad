@@ -17,7 +17,12 @@ type InstanceData struct {
 	Width     int       `json:"width"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
-	AutoYes   bool      `json:"auto_yes"`
+	// LastActiveAt is when the session was last doing something, which the list
+	// renders as how long it has been quiet. Persisted so a restart of cs does
+	// not reset every row's age to nothing; absent from an older state file,
+	// where the zero value correctly means "unknown".
+	LastActiveAt time.Time `json:"last_active_at"`
+	AutoYes      bool      `json:"auto_yes"`
 
 	// NoWorktree marks a session that runs directly in the repository rather than
 	// in a worktree of its own. Persisted explicitly rather than inferred from an

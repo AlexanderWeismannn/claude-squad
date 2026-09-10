@@ -120,6 +120,17 @@ type Instance struct {
 	// backgroundShells is how many shells the agent has left running behind it.
 	backgroundShells int
 
+	// lastActiveAt is the last moment this session was doing something: an agent
+	// mid-turn, a background shell of its own, or -- for a program whose
+	// interface we cannot read -- a pane whose content moved.
+	//
+	// Kept rather than derived from doneAt, which is cleared the moment a finish
+	// is acknowledged, and from UpdatedAt, which is stamped when the session is
+	// written to disk and so says when cs last saved, not when the session last
+	// did anything. What the row wants is "quiet for how long", and only a
+	// timestamp that survives the acknowledgement can answer it.
+	lastActiveAt time.Time
+
 	// doneAt is when this session last went idle. The list marks a row that just
 	// finished, which needs the moment of the transition and not merely the fact
 	// of being idle -- a column of green dots cannot tell you which one changed
@@ -158,16 +169,17 @@ type Instance struct {
 // ToInstanceData converts an Instance to its serializable form
 func (i *Instance) ToInstanceData() InstanceData {
 	data := InstanceData{
-		Title:     i.Title,
-		Path:      i.Path,
-		Branch:    i.Branch,
-		Status:    i.Status,
-		Height:    i.Height,
-		Width:     i.Width,
-		CreatedAt: i.CreatedAt,
-		UpdatedAt: time.Now(),
-		Program:   i.Program,
-		AutoYes:   i.AutoYes,
+		Title:        i.Title,
+		LastActiveAt: i.lastActiveAt,
+		Path:         i.Path,
+		Branch:       i.Branch,
+		Status:       i.Status,
+		Height:       i.Height,
+		Width:        i.Width,
+		CreatedAt:    i.CreatedAt,
+		UpdatedAt:    time.Now(),
+		Program:      i.Program,
+		AutoYes:      i.AutoYes,
 	}
 
 	data.NoWorktree = i.noWorktree
@@ -202,16 +214,17 @@ func (i *Instance) ToInstanceData() InstanceData {
 // FromInstanceData creates a new Instance from serialized data
 func FromInstanceData(data InstanceData) (*Instance, error) {
 	instance := &Instance{
-		Title:      data.Title,
-		Path:       data.Path,
-		Branch:     data.Branch,
-		Status:     data.Status,
-		Height:     data.Height,
-		Width:      data.Width,
-		CreatedAt:  data.CreatedAt,
-		UpdatedAt:  data.UpdatedAt,
-		Program:    data.Program,
-		noWorktree: data.NoWorktree,
+		Title:        data.Title,
+		Path:         data.Path,
+		Branch:       data.Branch,
+		Status:       data.Status,
+		Height:       data.Height,
+		Width:        data.Width,
+		CreatedAt:    data.CreatedAt,
+		UpdatedAt:    data.UpdatedAt,
+		lastActiveAt: data.LastActiveAt,
+		Program:      data.Program,
+		noWorktree:   data.NoWorktree,
 		// Content is deliberately not restored, and no longer written -- see
 		// ToInstanceData. A state file from an older build may still carry one.
 		diffStats: &git.DiffStats{
@@ -299,7 +312,19 @@ func (i *Instance) RepoName() (string, error) {
 }
 
 func (i *Instance) SetStatus(status Status) {
+	// Running is the only status the content hash can assert on its own, and for
+	// a program whose interface cannot be parsed it is the sole evidence the
+	// session is doing anything. Stamped here so those sessions age too.
+	if status == Running {
+		i.lastActiveAt = time.Now()
+	}
 	i.Status = status
+}
+
+// LastActiveAt is when this session was last doing something, or the zero time
+// if it has done nothing since cs started and nothing was restored.
+func (i *Instance) LastActiveAt() time.Time {
+	return i.lastActiveAt
 }
 
 // SetSelectedBranch sets the branch to use when starting the instance.
@@ -885,6 +910,9 @@ func (i *Instance) GetUpstreamStatus() upstream.Status {
 // stamping when that happened is what lets the list say "this just finished"
 // rather than only "this is idle".
 func (i *Instance) SetActivity(activity Activity, backgroundShells int) {
+	if activity != ActivityIdle {
+		i.lastActiveAt = time.Now()
+	}
 	switch {
 	case activity == ActivityIdle && i.activity != ActivityIdle:
 		i.doneAt = time.Now()

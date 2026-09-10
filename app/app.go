@@ -208,6 +208,7 @@ func newHome(ctx context.Context, program string, autoYes bool) *home {
 		devStack:  devStack,
 	}
 	h.list = ui.NewList(&h.spinner, autoYes)
+	h.list.SetBranchNaming(appConfig.BranchPrefix, appConfig.PreserveBranchCase)
 	h.menu.SetDevEnabled(devStack.Configured())
 
 	// Load saved instances
