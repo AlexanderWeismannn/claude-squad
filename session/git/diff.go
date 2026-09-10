@@ -54,14 +54,22 @@ func (g *GitWorktree) Diff() *DiffStats {
 // DiffNumstat returns the added/removed line counts between the worktree and the
 // base branch without loading the full diff content into memory. Use this when
 // only the summary counts are needed (e.g. for unselected instances in the list).
-func (g *GitWorktree) DiffNumstat() *DiffStats {
+//
+// stageUntracked controls whether untracked files are counted, which costs an
+// `add -N` walk of the whole worktree: measured at 12.1ms against the 4-11ms of
+// the diff it feeds, making it the more expensive half of the cheap path. A new
+// untracked file is a rare event next to the rate this runs at, so the caller
+// asks for it on a slower clock than the counts themselves -- see
+// untrackedMaxAge.
+func (g *GitWorktree) DiffNumstat(stageUntracked bool) *DiffStats {
 	stats := &DiffStats{}
 
-	// -N stages untracked files (intent to add), including them in the diff
-	_, err := g.runGitCommand(g.worktreePath, "add", "-N", ".")
-	if err != nil {
-		stats.Error = err
-		return stats
+	if stageUntracked {
+		// -N stages untracked files (intent to add), including them in the diff
+		if _, err := g.runGitCommand(g.worktreePath, "add", "-N", "."); err != nil {
+			stats.Error = err
+			return stats
+		}
 	}
 
 	out, err := g.runGitCommand(g.worktreePath, "--no-pager", "diff", "--numstat", g.GetBaseCommitSHA())

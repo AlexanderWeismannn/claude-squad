@@ -91,6 +91,11 @@ type Instance struct {
 	diffStatsAt         time.Time
 	diffStatsHasContent bool
 
+	// untrackedAt is when untracked files were last folded into the counts. The
+	// walk that finds them is the expensive half of a cheap diff, and a new
+	// untracked file is rare next to the rate the counts are taken at.
+	untrackedAt time.Time
+
 	// currentBranchAt is when currentBranch was last resolved. A session's
 	// checked-out branch changes approximately never and the value is
 	// display-only, so it does not need a subprocess every tick.
@@ -790,13 +795,13 @@ func (i *Instance) ComputeDiff() *git.DiffStats {
 // added/removed line counts (Content is left empty). Safe to call from a
 // background goroutine. Use this for instances whose full diff content is not
 // currently needed so we avoid keeping large diffs in memory.
-func (i *Instance) ComputeDiffNumstat() *git.DiffStats {
+func (i *Instance) ComputeDiffNumstat(stageUntracked bool) *git.DiffStats {
 	// A worktree-less session has no isolated change set to report: whatever is
 	// in the repository is the user's own working tree, not this session's work.
 	if !i.started || i.Status == Paused || i.gitWorktree == nil {
 		return nil
 	}
-	return i.gitWorktree.DiffNumstat()
+	return i.gitWorktree.DiffNumstat(stageUntracked)
 }
 
 // SetDiffStats sets the diff statistics on the instance. Should be called from
@@ -815,6 +820,17 @@ func (i *Instance) SetDiffStats(stats *git.DiffStats, hasContent bool) {
 // stats were actually recomputed.
 func (i *Instance) DiffStatsAt() time.Time {
 	return i.diffStatsAt
+}
+
+// UntrackedStale reports whether the next diff should pay for the untracked-file
+// walk.
+func (i *Instance) UntrackedStale(maxAge time.Duration) bool {
+	return i.untrackedAt.IsZero() || time.Since(i.untrackedAt) > maxAge
+}
+
+// MarkUntrackedStaged records that a diff has just folded untracked files in.
+func (i *Instance) MarkUntrackedStaged() {
+	i.untrackedAt = time.Now()
 }
 
 // DiffStale reports whether the diff needs recomputing: older than maxAge, or

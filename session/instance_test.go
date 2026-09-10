@@ -166,7 +166,7 @@ func TestNoWorktreeSurvivesSerialization(t *testing.T) {
 	if restored.gitWorktree != nil {
 		t.Error("a worktree was rebuilt for a session that must never have one")
 	}
-	if got := restored.ComputeDiffNumstat(); got != nil {
+	if got := restored.ComputeDiffNumstat(true); got != nil {
 		t.Errorf("ComputeDiffNumstat = %v, want nil — there is no isolated change set", got)
 	}
 }

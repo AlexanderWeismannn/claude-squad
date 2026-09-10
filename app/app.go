@@ -397,6 +397,11 @@ func (m *home) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				} else {
 					r.instance.SetDiffStats(r.diffStats, r.diffContent)
 				}
+				// ComputeDiff always stages untracked files; ComputeDiffNumstat
+				// does it only when asked.
+				if r.diffUntracked || r.diffContent {
+					r.instance.MarkUntrackedStaged()
+				}
 			}
 			r.instance.SetCIStatus(r.ciStatus)
 			r.instance.SetUpstreamStatus(r.upstream)
@@ -1463,8 +1468,11 @@ type instanceMetaResult struct {
 	diffStats    *git.DiffStats
 	diffComputed bool
 	diffContent  bool
-	ciStatus     ci.Status
-	upstream     upstream.Status
+	// diffUntracked records that this diff folded untracked files in, which the
+	// instance stamps so the walk is not paid for again immediately.
+	diffUntracked bool
+	ciStatus      ci.Status
+	upstream      upstream.Status
 	// currentBranch is "" when the worktree's HEAD could not be resolved, which
 	// the instance reads as "keep the recorded name". Only meaningful when
 	// branchResolved is set, for the same reason as diffComputed.
@@ -1481,6 +1489,11 @@ type metadataPlan struct {
 	// diffDue is true when the diff is old enough to recompute regardless of
 	// whether the pane changed.
 	diffDue bool
+	// diffAllowed is true when enough time has passed to honour a changed pane.
+	diffAllowed bool
+	// stageUntracked is true when this diff should also pay for the untracked
+	// walk.
+	stageUntracked bool
 	// wantContent is true when the Diff tab is showing this session, which is the
 	// only time the full diff text is worth loading.
 	wantContent bool
@@ -1491,14 +1504,28 @@ type metadataPlan struct {
 const (
 	// diffMaxAgeSelected and diffMaxAgeOther are the floors under the
 	// pane-changed gate: how long a diff can go unrecomputed when nothing has
-	// been drawn to the session's pane at all.
+	// been drawn to the session's pane at all. Only a background shell writing
+	// with nothing on screen to show for it gets this far.
+	diffMaxAgeSelected = 4 * time.Second
+	diffMaxAgeOther    = 10 * time.Second
+	// diffCooldownSelected and diffCooldownOther are the ceilings over the same
+	// gate: the fastest a changing pane can ask for a new diff.
 	//
-	// The selected row is the one being read, so it gets the tighter floor. The
-	// rest are decoration on a line that is mostly branch name, and five seconds
-	// of lag in a line count nobody is looking at is not a defect worth two
-	// subprocesses a second.
-	diffMaxAgeSelected = 2 * time.Second
-	diffMaxAgeOther    = 5 * time.Second
+	// Necessary because "the pane changed" is a much weaker signal than it looks:
+	// an agent mid-turn redraws continuously -- its own spinner is enough -- so
+	// the gate is open on every tick for exactly the sessions that are busy, and
+	// without a ceiling those sessions pay the full twice-a-second cost the gate
+	// was meant to avoid. Measured on a live list: the gate alone left ~72ms/sec
+	// on the table.
+	//
+	// The selected row is the one being read; the rest are decoration on a line
+	// that is mostly branch name.
+	diffCooldownSelected = time.Second
+	diffCooldownOther    = 3 * time.Second
+	// untrackedMaxAge is how often a diff pays for the `add -N` walk that folds
+	// untracked files into the counts -- 12.1ms measured, more than the diff
+	// itself. A file appearing untracked is rare next to the rate of this tick.
+	untrackedMaxAge = 15 * time.Second
 	// branchMaxAge is how long a resolved branch name is trusted. Renaming or
 	// switching a branch inside a worktree is legitimate but rare, and the name
 	// is only used for display.
@@ -1568,17 +1595,19 @@ func (m *home) planMetadata(active []*session.Instance) []metadataPlan {
 
 	plans := make([]metadataPlan, 0, len(active))
 	for _, inst := range active {
-		maxAge := diffMaxAgeOther
+		maxAge, cooldown := diffMaxAgeOther, diffCooldownOther
 		wantContent := false
 		if inst == selected {
-			maxAge = diffMaxAgeSelected
+			maxAge, cooldown = diffMaxAgeSelected, diffCooldownSelected
 			wantContent = diffTabOpen
 		}
 		plans = append(plans, metadataPlan{
-			instance:    inst,
-			diffDue:     inst.DiffStale(maxAge, wantContent),
-			wantContent: wantContent,
-			branchDue:   inst.BranchStale(branchMaxAge),
+			instance:       inst,
+			diffDue:        inst.DiffStale(maxAge, wantContent),
+			diffAllowed:    inst.DiffStale(cooldown, wantContent),
+			wantContent:    wantContent,
+			stageUntracked: inst.UntrackedStale(untrackedMaxAge),
+			branchDue:      inst.BranchStale(branchMaxAge),
 		})
 	}
 	return plans
@@ -1625,13 +1654,14 @@ func tickUpdateMetadataCmd(plans []metadataPlan, ciEnabled, upstreamEnabled bool
 				// changed has almost certainly not written to disk either, so the
 				// diff it produced last time still stands. plan.diffDue is the
 				// floor under that inference.
-				if plan.diffDue || r.pane.Updated {
+				if plan.diffDue || (r.pane.Updated && plan.diffAllowed) {
 					r.diffComputed = true
 					r.diffContent = plan.wantContent
+					r.diffUntracked = plan.stageUntracked
 					if plan.wantContent {
 						r.diffStats = instance.ComputeDiff()
 					} else {
-						r.diffStats = instance.ComputeDiffNumstat()
+						r.diffStats = instance.ComputeDiffNumstat(plan.stageUntracked)
 					}
 				}
 				if ciEnabled {

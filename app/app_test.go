@@ -1015,3 +1015,42 @@ func TestSpinnerNeededOnlyWhileSomethingAnimates(t *testing.T) {
 	inst.SetStatus(session.Loading)
 	require.True(t, h.spinnerNeeded(), "a session being rebuilt spins")
 }
+
+// "The pane changed" is a much weaker signal than it looks: an agent mid-turn
+// redraws continuously — its own spinner is enough — so the gate is open on
+// every tick for exactly the sessions that are busy. Without a ceiling those
+// sessions pay the full twice-a-second cost the gate exists to avoid.
+func TestPlanMetadataRateLimitsAChangingPane(t *testing.T) {
+	h := newDevStackHome(t, dev.New(nil), &fakeAppState{})
+	inst, err := session.NewInstance(session.InstanceOptions{Title: "a", Path: ".", Program: "echo"})
+	require.NoError(t, err)
+	h.list.AddInstance(inst)
+	h.list.SetSelectedInstance(0)
+	inst.SetDiffStats(&git.DiffStats{Added: 1}, false)
+
+	plan := h.planMetadata([]*session.Instance{inst})[0]
+	require.False(t, plan.diffDue, "the floor has not expired")
+	require.False(t, plan.diffAllowed, "and the cooldown has not either, so a busy pane waits")
+
+	require.Less(t, diffCooldownSelected, diffMaxAgeSelected,
+		"the cooldown has to be the tighter of the two, or it can never open first")
+	require.Less(t, diffCooldownOther, diffMaxAgeOther)
+}
+
+// The untracked walk is the expensive half of a cheap diff — 12.1ms against the
+// 4–11ms of the diff itself — and a file appearing untracked is rare next to the
+// rate this runs at.
+func TestPlanMetadataPaysForTheUntrackedWalkOnItsOwnClock(t *testing.T) {
+	h := newDevStackHome(t, dev.New(nil), &fakeAppState{})
+	inst, err := session.NewInstance(session.InstanceOptions{Title: "a", Path: ".", Program: "echo"})
+	require.NoError(t, err)
+	h.list.AddInstance(inst)
+
+	require.True(t, h.planMetadata([]*session.Instance{inst})[0].stageUntracked,
+		"never walked, so the first diff has to")
+
+	inst.MarkUntrackedStaged()
+	require.False(t, h.planMetadata([]*session.Instance{inst})[0].stageUntracked)
+	require.Greater(t, untrackedMaxAge, diffMaxAgeOther,
+		"the walk has to be rarer than the counts it feeds, or it saves nothing")
+}
