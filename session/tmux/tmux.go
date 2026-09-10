@@ -684,6 +684,32 @@ func (t *TmuxSession) DoesSessionExist() bool {
 	return t.cmdExec.Run(existsCmd) == nil
 }
 
+// terminalStrings matches the escapes that carry a payload rather than a
+// styling change: OSC, DCS, APC, PM and SOS, terminated by BEL or ST.
+//
+// tmux -e hands these straight through, and Claude Code emits one per file it
+// prints -- a path is an OSC 8 hyperlink, whose target sits in the stream ahead
+// of the label. Every width measurement in the interface is muesli's
+// PrintableRuneWidth, which treats "]" as an escape terminator, so the URI is
+// counted as text on screen: one captured line measured 213 cells wide against
+// the 69 it actually occupies.
+//
+// Nothing downstream can survive that. The overlay centres itself on the widest
+// background line, so one hyperlink threw the kill confirmation off to the
+// right; the same arithmetic then cut the line under it mid-escape, printing the
+// raw URI across the box. Stripping here, at the one place this content enters
+// the program, keeps every consumer measuring what the terminal will draw. The
+// label between the pair of OSC 8 markers is the visible text and stays.
+var terminalStrings = regexp.MustCompile("\x1b[\\]P^_X][^\x07\x1b]*(?:\x07|\x1b\\\\)?")
+
+// stripTerminalStrings removes those escapes from a capture.
+func stripTerminalStrings(s string) string {
+	if !strings.Contains(s, "\x1b") {
+		return s
+	}
+	return terminalStrings.ReplaceAllString(s, "")
+}
+
 // CapturePaneContent captures the content of the tmux pane
 func (t *TmuxSession) CapturePaneContent() (string, error) {
 	// Add -e flag to preserve escape sequences (ANSI color codes)
@@ -692,7 +718,7 @@ func (t *TmuxSession) CapturePaneContent() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("error capturing pane content: %v", err)
 	}
-	return string(output), nil
+	return stripTerminalStrings(string(output)), nil
 }
 
 // CapturePaneContentWithOptions captures the pane content with additional options
@@ -704,7 +730,7 @@ func (t *TmuxSession) CapturePaneContentWithOptions(start, end string) (string, 
 	if err != nil {
 		return "", fmt.Errorf("failed to capture tmux pane content with options: %v", err)
 	}
-	return string(output), nil
+	return stripTerminalStrings(string(output)), nil
 }
 
 // SessionNameFor is the tmux session a session of this name runs in.

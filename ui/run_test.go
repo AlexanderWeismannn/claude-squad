@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 	"testing"
@@ -242,4 +243,24 @@ func TestTheSplashIsARectangle(t *testing.T) {
 		// check the mark is actually in there.
 		require.Contains(t, art, "⠋", "%s should contain the rendered mark", name)
 	}
+}
+
+// capture-pane's trailing newline is not a row. Split on it and the tail-slice
+// below keeps a phantom blank line under the newest output and drops the oldest
+// real one.
+func TestTheCapturesTrailingNewlineIsNotARow(t *testing.T) {
+	const width, height = 60, 10
+	p := configuredRunPane(t, width, height)
+
+	body := height - headerLines(len(p.status.Lamps))
+	rows := make([]string, body)
+	for i := range rows {
+		rows[i] = fmt.Sprintf("line-%d", i+1)
+	}
+	p.content = strings.Join(rows, "\n") + "\n"
+
+	rendered := strings.Split(p.String(), "\n")
+	require.Len(t, rendered, height)
+	require.Contains(t, plain(rendered[height-body]), "line-1", "the oldest line is still on screen")
+	require.Contains(t, plain(rendered[height-1]), fmt.Sprintf("line-%d", body), "and the newest is on the last row")
 }

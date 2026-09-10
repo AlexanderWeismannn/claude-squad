@@ -13,7 +13,9 @@ import (
 
 	"adroit/cmd/cmd_test"
 
+	"github.com/charmbracelet/lipgloss"
 	"github.com/creack/pty"
+	"github.com/muesli/ansi"
 	"github.com/stretchr/testify/require"
 )
 
@@ -319,4 +321,37 @@ func TestReapPtyKillsAClientThatWillNotExit(t *testing.T) {
 func TestReapPtyToleratesNothingToReap(t *testing.T) {
 	reapPty(nil, "test-session")
 	reapPty(exec.Command("true"), "test-session") // never started
+}
+
+// A hyperlink's URI is not text on screen. tmux -e hands OSC 8 through, Claude
+// Code emits one per path it prints, and PrintableRuneWidth -- what every width
+// measurement in the interface is -- reads "]" as an escape terminator and
+// counts the URI as printable. The overlay centres on the widest background
+// line, so one of these threw the kill confirmation off to the right and then
+// cut the line under it mid-escape, printing the raw URI across the box.
+func TestStripTerminalStrings(t *testing.T) {
+	const label = "jobs/signals/__test__/reitCounterpartyDistressSecJob.test.js"
+	// Trimmed from a real capture, escapes included.
+	line := "\x1b[92m●\x1b[39m \x1b[1mWrite\x1b[0m(" +
+		"\x1b]8;id=1d5ebds;file:///home/alexander/.adroit/worktrees/TASK-5866-PB-REIT_18d3f758ebc0c3db/" + label +
+		"\x1b\\" + label + "\x1b]8;;\x1b\\)"
+
+	require.Equal(t, 213, ansi.PrintableRuneWidth(line), "the raw capture is the state being fixed")
+
+	stripped := stripTerminalStrings(line)
+
+	require.Contains(t, stripped, label, "the visible label between the markers survives")
+	require.NotContains(t, stripped, "file://", "the target does not")
+	require.Equal(t, lipgloss.Width(line), ansi.PrintableRuneWidth(stripped),
+		"width now agrees with what the terminal draws")
+	// The colour escapes are styling, not payload, and the probes below match
+	// through them.
+	require.Contains(t, stripped, "\x1b[92m")
+}
+
+// A capture with nothing to strip is returned untouched -- this runs on every
+// session on every tick.
+func TestStripTerminalStringsLeavesPlainCapturesAlone(t *testing.T) {
+	const plain = "\x1b[38;5;175m✻\x1b[39m Improvising… (3m 7s · ↓ 9.8k tokens)\n❯ "
+	require.Equal(t, plain, stripTerminalStrings(plain))
 }

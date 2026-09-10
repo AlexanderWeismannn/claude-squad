@@ -295,8 +295,14 @@ func (t *TerminalPane) String() string {
 			Render(strings.Join(lines, ""))
 	}
 
-	// Normal mode: show captured content
-	lines := strings.Split(content, "\n")
+	// Normal mode: show captured content.
+	//
+	// TrimRight before splitting: capture-pane ends its output with a newline, so
+	// a split of an N-row pane yields N+1 elements, the last of them empty. The
+	// tail-slice below then keeps that phantom row and drops a real one -- the
+	// TOP one, which in a freshly opened terminal is the only line there is, so
+	// the tab rendered blank over a shell that had already printed.
+	lines := strings.Split(strings.TrimRight(content, "\n"), "\n")
 
 	if height > 0 {
 		if len(lines) > height {

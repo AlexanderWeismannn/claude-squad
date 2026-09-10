@@ -145,3 +145,27 @@ func TestTheTabBarStaysOneRowWithTheIndicator(t *testing.T) {
 	require.Contains(t, bar, "Run "+lampUpGlyph)
 	require.NotContains(t, bar, "\n")
 }
+
+// A label wider than its tab wraps onto a second row, and one two-row tab takes
+// the whole bar with it: at 60 columns "Terminal" broke in half and the tabs
+// either side of it came apart. The name gives way rather than the layout.
+func TestANarrowTabGivesUpItsLabelRatherThanTheBar(t *testing.T) {
+	w := newTestTabbedWindow()
+	w.SetSize(42, 20)
+
+	rows := strings.Split(w.String(), "\n")
+	labelRow := -1
+	for i, row := range rows {
+		if strings.Contains(plain(row), "Diff") {
+			labelRow = i
+			break
+		}
+	}
+	require.NotEqual(t, -1, labelRow, "the bar should have a row of labels")
+	require.Contains(t, plain(rows[labelRow]), "Run", "every label sits on that one row")
+	require.Contains(t, plain(rows[labelRow+1]), "\u2534", "which the bar closes off on the very next")
+	// A wrapped label leaves its tail on that closing row -- "Termina" above and
+	// a lone "l" below, with the bar broken around it.
+	require.NotRegexp(t, `[A-Za-z]`, plain(rows[labelRow+1]), "no label spills onto the row below")
+	require.NotContains(t, plain(w.String()), "Terminal", "the label that does not fit is elided")
+}

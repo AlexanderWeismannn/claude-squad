@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/lipgloss"
 	"github.com/stretchr/testify/require"
 )
 
@@ -532,4 +533,61 @@ func TestOverlongCaptureIsElidedWithinThePaneHeight(t *testing.T) {
 	lines := strings.Split(p.String(), "\n")
 	require.Len(t, lines, height)
 	require.Contains(t, lines[height-1], "...", "the last row should say there is more")
+}
+
+// A line wider than the pane is cut, not wrapped. capture-pane -J undoes tmux's
+// own wrapping, so a wrapped line comes back as one long one; re-wrapped here it
+// renders as two rows, the pane overflows the box drawn around it, and the
+// composed view is cut to height -- taking the window's bottom border with it.
+func TestALineWiderThanThePaneIsClippedNotWrapped(t *testing.T) {
+	log.Initialize(false)
+	defer log.Close()
+
+	const width, height = 50, 12
+	rows := []string{strings.Repeat("a very long joined line ", 10), "second", "third"}
+	instance := startedInstance(t, "wide-line", capturing(strings.Join(rows, "\n")+"\n"))
+
+	p := NewPreviewPane()
+	p.SetSize(width, height)
+	require.NoError(t, p.UpdateContent(instance))
+
+	lines := strings.Split(p.String(), "\n")
+	require.Len(t, lines, height, "one row per captured line, whatever their length")
+	for i, line := range lines {
+		require.LessOrEqual(t, lipgloss.Width(line), width, "row %d overruns the pane", i)
+	}
+	require.Contains(t, p.String(), "second", "the lines below it are still there")
+}
+
+// The paused notice carries a branch name, and lipgloss.JoinVertical centres by
+// padding every line out to the widest one -- so against a long branch each line
+// of the mark became 28 cells of braille inside a hundred of padding. In a pane
+// narrower than that, the padding wrapped: the mark came out double-spaced and
+// the message was pushed off the bottom.
+func TestALongPausedNoticeDoesNotDoubleSpaceTheSplash(t *testing.T) {
+	log.Initialize(false)
+	defer log.Close()
+
+	const width, height = 50, 30
+	instance := startedInstance(t, "paused-pane", capturing(""))
+	instance.Status = session.Paused
+	instance.Branch = "alexander/task-5756_companyinfo-dedup-5-6-one-active-catalog-row-per-id-service-id"
+
+	p := NewPreviewPane()
+	p.SetSize(width, height)
+	require.NoError(t, p.UpdateContent(instance))
+
+	lines := strings.Split(p.String(), "\n")
+	for i, line := range lines {
+		require.LessOrEqual(t, lipgloss.Width(line), width, "row %d overruns the pane", i)
+	}
+	// Consecutive rows of the mark, with no blank row wrapped in between them.
+	marks := 0
+	for i, line := range lines {
+		if strings.Contains(line, "\u2800") && i+1 < len(lines) && strings.Contains(lines[i+1], "\u2800") {
+			marks++
+		}
+	}
+	require.GreaterOrEqual(t, marks, 5, "the mark should render as consecutive rows:\n%s", p.String())
+	require.Contains(t, p.String(), "paused", "and the notice below it still fits")
 }

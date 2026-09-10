@@ -254,11 +254,25 @@ func (p *PreviewPane) String() string {
 			lines = append(lines, strings.Repeat("\n", bottomPadding))
 		}
 
-		// Center both vertically and horizontally
+		// Centre both vertically and horizontally.
+		//
+		// The block's own padding is dropped first. lipgloss.JoinVertical
+		// centres by padding every line out to the width of the widest one, and
+		// the paused notice carries a branch name -- so against a long branch,
+		// each line of the mark above it became 28 cells of braille inside a
+		// hundred-odd of padding. In a pane narrower than that the padding
+		// wrapped, and the mark came out double-spaced with everything below it
+		// pushed down a screen. Align centres each line here anyway, so the
+		// padding was never load-bearing; the mark keeps its own shape because
+		// its lines are padded with U+2800, which is not a space.
+		block := strings.Split(strings.Join(lines, ""), "\n")
+		for i, line := range block {
+			block[i] = strings.Trim(line, " ")
+		}
 		return previewPaneStyle.
 			Width(p.width).
 			Align(lipgloss.Center).
-			Render(strings.Join(lines, ""))
+			Render(strings.Join(block, "\n"))
 	}
 
 	// If in copy mode, use the viewport to display scrollable content
@@ -287,6 +301,16 @@ func (p *PreviewPane) String() string {
 	} else {
 		// Pad with empty lines to fill the pane.
 		lines = append(lines, make([]string, p.height-len(lines))...)
+	}
+
+	// Cut each line to the pane rather than letting it wrap, as the terminal and
+	// run panes already do. capture-pane -J undoes tmux's own wrapping, so a line
+	// the session wrapped comes back as one long one; wrapped again here, N lines
+	// render as more than N rows, the pane overflows the box drawn around it, and
+	// the composed view is cut to height -- taking the window's bottom border with
+	// it, and with it the rows the agent is actually writing to.
+	for i, line := range lines {
+		lines[i] = clip(line, p.width)
 	}
 
 	content := strings.Join(lines, "\n")

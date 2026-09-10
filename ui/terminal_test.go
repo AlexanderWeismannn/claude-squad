@@ -401,3 +401,26 @@ func TestTerminalLongOutputDoesNotOverflowThePane(t *testing.T) {
 			"row %d overruns the pane: %q", i, plain(row))
 	}
 }
+
+// capture-pane ends its output with a newline, so a split of an N-row pane
+// yields N+1 elements, the last of them empty. Taking the last `height` of those
+// keeps the phantom row and drops the TOP one -- which in a freshly opened
+// terminal is the only line there is, so the tab rendered blank over a shell
+// that had already printed.
+func TestTerminalKeepsTheTopLineOfAFullHeightCapture(t *testing.T) {
+	const width, height = 60, 5
+
+	p := NewTerminalPane()
+	p.width, p.height = width, height
+	p.currentTitle = "session"
+	rows := make([]string, height)
+	for i := range rows {
+		rows[i] = fmt.Sprintf("row-%d", i+1)
+	}
+	p.content = strings.Join(rows, "\n") + "\n"
+
+	rendered := p.String()
+	require.Contains(t, rendered, "row-1", "the first row of the capture must survive")
+	require.Contains(t, rendered, "row-5")
+	require.Len(t, strings.Split(rendered, "\n"), height)
+}

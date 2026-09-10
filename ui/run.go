@@ -152,7 +152,10 @@ func (d *RunPane) String() string {
 	}
 
 	header := d.header()
-	body := strings.Split(d.content, "\n")
+	// TrimRight for the same reason as the terminal pane: capture-pane's trailing
+	// newline is not a row, and keeping it costs the oldest line on screen and
+	// leaves a blank one under the newest.
+	body := strings.Split(strings.TrimRight(d.content, "\n"), "\n")
 
 	bodyHeight := d.height - headerLines(len(d.status.Lamps))
 	if bodyHeight < 1 {

@@ -369,10 +369,16 @@ func (w *TabbedWindow) String() string {
 			border.BottomRight = "┤"
 		}
 		style = style.Border(border)
-		style = style.Width(width - style.GetHorizontalFrameSize())
+		inner := width - style.GetHorizontalFrameSize()
+		style = style.Width(inner)
 		if i == RunTab {
-			t = w.runTabLabel(width - style.GetHorizontalFrameSize())
+			t = w.runTabLabel(inner)
 		}
+		// A label wider than its tab wraps onto a second row, and one two-row tab
+		// takes the whole bar with it: at 60 columns "Terminal" broke across two
+		// lines and the tabs either side of it came apart. The name gives way
+		// rather than the layout -- the same trade the Run tab's badge makes.
+		t = clip(t, inner)
 		renderedTabs = append(renderedTabs, style.Render(t))
 	}
 
