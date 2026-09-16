@@ -40,6 +40,7 @@ const (
 	KeyUpdate  // Key for pulling the remote's new commits into the selected session
 	KeyDev     // Key for running the development stack on the selected session
 	KeyDevStop // Key for stopping the development stack, wherever it is running
+	KeyRestore // Key for restoring the conversation of a killed session
 
 	// Diff keybindings
 	KeyShiftUp
@@ -74,6 +75,7 @@ var GlobalKeyStringsMap = map[string]KeyName{
 	"t":          KeyTheme,
 	"d":          KeyDev,
 	"x":          KeyDevStop,
+	"R":          KeyRestore,
 	"p":          KeySubmit,
 	"?":          KeyHelp,
 }
@@ -135,6 +137,10 @@ var GlobalkeyBindings = map[KeyName]key.Binding{
 	KeyResume: key.NewBinding(
 		key.WithKeys("r"),
 		key.WithHelp("r", "resume"),
+	),
+	KeyRestore: key.NewBinding(
+		key.WithKeys("R"),
+		key.WithHelp("R", "restore killed"),
 	),
 	KeyOpenPR: key.NewBinding(
 		key.WithKeys("g"),

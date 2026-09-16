@@ -6,6 +6,7 @@ import (
 	"adroit/session"
 	"adroit/session/dev"
 	"adroit/session/git"
+	"adroit/session/resume"
 	"adroit/theme"
 	"adroit/ui"
 	"adroit/ui/overlay"
@@ -15,6 +16,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -762,12 +764,18 @@ type fakeAppState struct {
 	helpSeen  uint32
 	devStack  string
 	devWrites int
+	killed    []config.KilledSession
 }
 
-func (f *fakeAppState) GetHelpScreensSeen() uint32         { return f.helpSeen }
-func (f *fakeAppState) SetHelpScreensSeen(s uint32) error  { f.helpSeen = s; return nil }
-func (f *fakeAppState) GetDevStackInstance() string        { return f.devStack }
-func (f *fakeAppState) SetDevStackInstance(t string) error { f.devStack = t; f.devWrites++; return nil }
+func (f *fakeAppState) GetHelpScreensSeen() uint32                { return f.helpSeen }
+func (f *fakeAppState) SetHelpScreensSeen(s uint32) error         { f.helpSeen = s; return nil }
+func (f *fakeAppState) GetDevStackInstance() string               { return f.devStack }
+func (f *fakeAppState) SetDevStackInstance(t string) error        { f.devStack = t; f.devWrites++; return nil }
+func (f *fakeAppState) GetKilledSessions() []config.KilledSession { return f.killed }
+func (f *fakeAppState) AddKilledSession(k config.KilledSession) error {
+	f.killed = append([]config.KilledSession{k}, f.killed...)
+	return nil
+}
 
 func newDevStackHome(t *testing.T, stack *dev.Stack, state *fakeAppState) *home {
 	t.Helper()
@@ -1073,4 +1081,101 @@ func TestPlanMetadataPaysForTheUntrackedWalkOnItsOwnClock(t *testing.T) {
 	require.False(t, h.planMetadata([]*session.Instance{inst})[0].stageUntracked)
 	require.Greater(t, untrackedMaxAge, diffMaxAgeOther,
 		"the walk has to be rarer than the counts it feeds, or it saves nothing")
+}
+
+// Killing a session destroys its worktree and its branch, but not the Claude
+// conversation that was happening in it -- and recovering that conversation is
+// the whole point of the restore list. The record has to be written while the
+// session still knows which directory it ran in: afterwards there is nothing
+// left to find the transcript with.
+func TestKilledSessionIsRecordedWithItsConversation(t *testing.T) {
+	claudeDir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", claudeDir)
+
+	workdir := t.TempDir()
+	projectDir, err := resume.ProjectDir(workdir)
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(projectDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(projectDir, "conversation-id.jsonl"),
+		[]byte(`{"type":"user","sessionId":"conversation-id","cwd":"`+workdir+
+			`","gitBranch":"TASK-9","message":{"role":"user","content":"land the migration"}}`+"\n"), 0o644))
+
+	instance, err := session.FromInstanceData(session.InstanceData{
+		Title:      "TASK-9",
+		Path:       workdir,
+		Status:     session.Paused,
+		NoWorktree: true,
+		Program:    "claude --dangerously-skip-permissions",
+	})
+	require.NoError(t, err)
+
+	state := &fakeAppState{}
+	spin := spinner.New(spinner.WithSpinner(spinner.MiniDot))
+	h := &home{
+		ctx:       context.Background(),
+		state:     stateDefault,
+		appConfig: config.DefaultConfig(),
+		menu:      ui.NewMenu(),
+		errBox:    ui.NewErrBox(),
+		list:      ui.NewList(&spin, false),
+		appState:  state,
+		program:   "claude",
+		devStack:  dev.New(nil),
+		tabbedWindow: ui.NewTabbedWindow(
+			ui.NewPreviewPane(), ui.NewDiffPane(), ui.NewTerminalPane(), ui.NewRunPane(dev.New(nil))),
+	}
+
+	h.recordKilledSession(instance)
+
+	require.Len(t, state.killed, 1)
+	record := state.killed[0]
+	assert.Equal(t, "TASK-9", record.Title)
+	assert.Equal(t, "conversation-id", record.SessionID)
+	assert.Equal(t, "land the migration", record.Summary)
+	assert.Equal(t, "TASK-9", record.Branch, "the branch is read back from the transcript")
+
+	// Restoring is a NEW session -- new worktree, new branch -- whose only
+	// inheritance is the conversation, carried by --resume. The program's own
+	// flags have to survive that, or a restored session comes back configured
+	// differently from the one it replaces.
+	_, cmd := h.restoreSession(record)
+	require.NotNil(t, cmd)
+	require.Equal(t, 1, h.list.NumInstances())
+	restored := h.list.GetInstances()[0]
+	assert.Equal(t, "claude --dangerously-skip-permissions --resume conversation-id", restored.Program)
+	assert.Equal(t, "TASK-9", restored.Title)
+}
+
+// Two sessions cannot share a title: it names the tmux session and the branch,
+// so tmux refuses the second one outright.
+func TestRestoringTwiceGivesTheSecondSessionItsOwnName(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+
+	spin := spinner.New(spinner.WithSpinner(spinner.MiniDot))
+	h := &home{
+		ctx:       context.Background(),
+		state:     stateDefault,
+		appConfig: config.DefaultConfig(),
+		menu:      ui.NewMenu(),
+		errBox:    ui.NewErrBox(),
+		list:      ui.NewList(&spin, false),
+		appState:  &fakeAppState{},
+		program:   "claude",
+		devStack:  dev.New(nil),
+		tabbedWindow: ui.NewTabbedWindow(
+			ui.NewPreviewPane(), ui.NewDiffPane(), ui.NewTerminalPane(), ui.NewRunPane(dev.New(nil))),
+	}
+
+	record := config.KilledSession{Title: "TASK-9", RepoPath: t.TempDir(), Program: "claude"}
+	h.restoreSession(record)
+	h.restoreSession(record)
+
+	require.Equal(t, 2, h.list.NumInstances())
+	assert.Equal(t, "TASK-9", h.list.GetInstances()[0].Title)
+	assert.Equal(t, "TASK-9-2", h.list.GetInstances()[1].Title)
+
+	// No transcript on disk, so nothing is resumed: the session comes back as the
+	// same program on a fresh branch rather than with a session id that would
+	// make claude refuse to start.
+	assert.Equal(t, "claude", h.list.GetInstances()[0].Program)
 }

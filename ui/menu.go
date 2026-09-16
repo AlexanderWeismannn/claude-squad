@@ -54,6 +54,10 @@ type Menu struct {
 	// which decides the same for the key that stops it.
 	devEnabled bool
 	devRunning bool
+	// restorable is whether any killed session can still be brought back, which
+	// decides whether the key that brings one back is worth advertising. A menu
+	// entry is a promise, and with nothing killed the key can only report that.
+	restorable bool
 
 	// groups partition options for separator placement, and actionGroup indexes
 	// the one rendered in the action colour (-1 for none).
@@ -71,7 +75,10 @@ type Menu struct {
 	keyDown keys.KeyName
 }
 
-var defaultMenuOptions = []keys.KeyName{keys.KeyNew, keys.KeyPrompt, keys.KeyTheme, keys.KeyHelp, keys.KeyQuit}
+// Restore sits with the actions in the empty state on purpose: killing the last
+// session is exactly when it is wanted, and that is the one moment when no row
+// is there to carry the key.
+var defaultMenuOptions = []keys.KeyName{keys.KeyNew, keys.KeyPrompt, keys.KeyRestore, keys.KeyTheme, keys.KeyHelp, keys.KeyQuit}
 
 // Both overlay menus used to advertise nothing but "enter submit name", which on
 // the prompt overlay is not even true -- enter submits only from the button, and
@@ -125,6 +132,15 @@ func (m *Menu) SetDevEnabled(enabled bool) {
 	m.updateOptions()
 }
 
+// SetRestorable records whether there is a killed session to restore.
+func (m *Menu) SetRestorable(restorable bool) {
+	if m.restorable == restorable {
+		return
+	}
+	m.restorable = restorable
+	m.updateOptions()
+}
+
 // SetDevRunning records whether a dev stack is currently up.
 func (m *Menu) SetDevRunning(running bool) {
 	if m.devRunning == running {
@@ -169,11 +185,15 @@ func (m *Menu) updateOptions() {
 // to create a session first.
 func (m *Menu) setEmptyOptions() {
 	options := defaultMenuOptions
-	actionEnd := 2
+	actionEnd := 3
+	if !m.restorable {
+		options = append(append([]keys.KeyName{}, defaultMenuOptions[:2]...), defaultMenuOptions[3:]...)
+		actionEnd = 2
+	}
 	if m.devEnabled && m.devRunning {
-		options = append(append([]keys.KeyName{}, defaultMenuOptions[:2]...),
-			append([]keys.KeyName{keys.KeyDevStop}, defaultMenuOptions[2:]...)...)
-		actionEnd = 3
+		options = append(append([]keys.KeyName{}, options[:actionEnd]...),
+			append([]keys.KeyName{keys.KeyDevStop}, options[actionEnd:]...)...)
+		actionEnd++
 	}
 	m.setOptions(options, []menuGroup{{0, actionEnd}, {actionEnd, len(options)}}, 0)
 }
@@ -194,6 +214,9 @@ func (m *Menu) addInstanceOptions() {
 
 	// Instance management group
 	options := []keys.KeyName{keys.KeyNew, keys.KeyKill}
+	if m.restorable {
+		options = append(options, keys.KeyRestore)
+	}
 
 	// Action group. A session running in the repository itself has no branch and no
 	// worktree, so push and checkout have nothing to act on -- offering them would

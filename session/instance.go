@@ -157,6 +157,11 @@ type Instance struct {
 	// GitWorktree rooted at Path for one of these.
 	noWorktree bool
 
+	// onWorkspaceReady is run once the session's directory exists and before the
+	// program starts in it. Not persisted: it belongs to one particular start,
+	// and a session reloaded from storage has already had it.
+	onWorkspaceReady func(dir string) error
+
 	// The below fields are initialized upon calling Start().
 
 	started bool
@@ -414,6 +419,10 @@ func (i *Instance) Start(firstTimeSetup bool) error {
 	} else if i.noWorktree {
 		// No worktree to set up, and none to clean up if tmux fails: the session
 		// runs in the repository as the user left it.
+		if err := i.prepareWorkspace(i.Path); err != nil {
+			setupErr = err
+			return setupErr
+		}
 		if err := i.tmuxSession.Start(i.Path); err != nil {
 			setupErr = fmt.Errorf("failed to start new session: %w", err)
 			return setupErr
@@ -422,6 +431,17 @@ func (i *Instance) Start(firstTimeSetup bool) error {
 		// Setup git worktree first
 		if err := i.gitWorktree.Setup(); err != nil {
 			setupErr = fmt.Errorf("failed to setup git worktree: %w", err)
+			return setupErr
+		}
+
+		// Anything the program needs to find in the worktree has to be put there
+		// now: the next line starts it, and from then on it is the program's
+		// directory, not ours.
+		if err := i.prepareWorkspace(i.gitWorktree.GetWorktreePath()); err != nil {
+			if cleanupErr := i.gitWorktree.Cleanup(); cleanupErr != nil {
+				err = fmt.Errorf("%v (cleanup error: %v)", err, cleanupErr)
+			}
+			setupErr = err
 			return setupErr
 		}
 
@@ -438,6 +458,32 @@ func (i *Instance) Start(firstTimeSetup bool) error {
 
 	i.SetStatus(Running)
 
+	return nil
+}
+
+// SetOnWorkspaceReady registers work to do in the session's directory after it
+// exists and before the program starts in it.
+//
+// One caller today: a restored session, which has to copy the killed session's
+// Claude transcript into the new worktree's project directory. That cannot
+// happen earlier -- the worktree path is only decided during Start, and carries
+// a timestamp so it is never the same twice -- and it cannot happen later, since
+// by then the program has already looked for the conversation and not found it.
+func (i *Instance) SetOnWorkspaceReady(fn func(dir string) error) {
+	i.onWorkspaceReady = fn
+}
+
+// prepareWorkspace runs the hook, if there is one. Its error fails the start:
+// the hook exists to put something in place that the program is about to be told
+// to use, so starting anyway would produce a session that fails in the pane with
+// nothing to say why.
+func (i *Instance) prepareWorkspace(dir string) error {
+	if i.onWorkspaceReady == nil {
+		return nil
+	}
+	if err := i.onWorkspaceReady(dir); err != nil {
+		return fmt.Errorf("failed to prepare the session directory: %w", err)
+	}
 	return nil
 }
 

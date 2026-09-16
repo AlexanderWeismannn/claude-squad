@@ -57,6 +57,8 @@ const (
 	stateConfirm
 	// stateTheme is the state when the colour theme picker is open.
 	stateTheme
+	// stateRestore is the state when the killed-session picker is open.
+	stateRestore
 )
 
 type home struct {
@@ -140,6 +142,10 @@ type home struct {
 	// cancelling restores it from the one place that installed it.
 	themePicker       *overlay.ThemePicker
 	themeBeforePicker theme.Palette
+
+	// restorePicker is open only in stateRestore: the list of sessions that have
+	// been killed and whose conversation can be picked back up.
+	restorePicker *overlay.RestorePicker
 }
 
 // reapOrphanedTerminals kills the Terminal-tab shells of sessions that are gone.
@@ -541,7 +547,8 @@ func (m *home) handleMenuHighlighting(msg tea.KeyMsg) (cmd tea.Cmd, returnEarly 
 	// The overlays own every key while they are open; highlighting a menu entry
 	// underneath one, and re-sending the key to do it, is both invisible and a
 	// second delivery of a keypress the overlay already handled.
-	if m.state == statePrompt || m.state == stateHelp || m.state == stateConfirm || m.state == stateTheme {
+	if m.state == statePrompt || m.state == stateHelp || m.state == stateConfirm ||
+		m.state == stateTheme || m.state == stateRestore {
 		return nil, false
 	}
 	// While a name is being typed the row owns every printable key. Most letters
@@ -592,6 +599,10 @@ func (m *home) handleKeyPress(msg tea.KeyMsg) (mod tea.Model, cmd tea.Cmd) {
 
 	if m.state == stateTheme {
 		return m.handleThemeState(msg)
+	}
+
+	if m.state == stateRestore {
+		return m.handleRestoreState(msg)
 	}
 
 	if m.state == stateNew {
@@ -969,6 +980,11 @@ func (m *home) handleKeyPress(msg tea.KeyMsg) (mod tea.Model, cmd tea.Cmd) {
 				}
 			}
 
+			// Before anything is torn down: what makes this session restorable is
+			// its Claude transcript, and the worktree path that finds it is about
+			// to stop existing.
+			m.recordKilledSession(selected)
+
 			// Clean up terminal session for this instance
 			m.tabbedWindow.CleanupTerminalForInstance(selected.Title)
 
@@ -1052,6 +1068,8 @@ func (m *home) handleKeyPress(msg tea.KeyMsg) (mod tea.Model, cmd tea.Cmd) {
 		return m, m.startDevStack()
 	case keys.KeyDevStop:
 		return m, m.stopDevStack()
+	case keys.KeyRestore:
+		return m.openRestorePicker()
 	case keys.KeyTheme:
 		m.themeBeforePicker = theme.Current()
 		m.themePicker = overlay.NewThemePicker(m.appConfig.Theme)
@@ -1921,6 +1939,12 @@ func (m *home) View() string {
 			return mainView
 		}
 		return m.fitToTerminal(overlay.PlaceOverlay(0, 0, m.themePicker.Render(), mainView, true, true))
+	} else if m.state == stateRestore {
+		if m.restorePicker == nil {
+			log.ErrorLog.Printf("restore picker is nil")
+			return mainView
+		}
+		return m.fitToTerminal(overlay.PlaceOverlay(0, 0, m.restorePicker.Render(), mainView, true, true))
 	} else if m.state == stateConfirm {
 		if m.confirmationOverlay == nil {
 			log.ErrorLog.Printf("confirmation overlay is nil")

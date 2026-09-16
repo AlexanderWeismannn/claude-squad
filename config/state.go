@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 const (
@@ -34,6 +35,49 @@ type AppState interface {
 	GetDevStackInstance() string
 	// SetDevStackInstance records the session the dev stack is pointed at
 	SetDevStackInstance(title string) error
+	// GetKilledSessions returns the killed sessions that can still be restored,
+	// most recently killed first
+	GetKilledSessions() []KilledSession
+	// AddKilledSession records a session that was just killed
+	AddKilledSession(killed KilledSession) error
+}
+
+// maxKilledSessions bounds the restore list. It is a record of accidents and
+// second thoughts, not an archive: past a few dozen the picker is longer than
+// the screen and the conversations at the bottom are older than the code they
+// were about.
+const maxKilledSessions = 50
+
+// KilledSession is what is left of a session after it is killed: enough to start
+// a new one whose conversation carries on where the old one stopped.
+//
+// Deliberately not the session itself. The worktree and the branch are gone by
+// the time this is written -- that is what killing means -- and the only thing
+// that survives is the Claude transcript, which lives outside the repository
+// entirely. See session/resume.
+type KilledSession struct {
+	// Title is what the session was called, which a restore offers back as the
+	// new session's name.
+	Title string `json:"title"`
+	// Branch is the branch it was on, shown so a row can be told apart from
+	// another restore of the same ticket.
+	Branch string `json:"branch,omitempty"`
+	// RepoPath is the repository the session belonged to; the restored session
+	// starts from the same one.
+	RepoPath string `json:"repo_path"`
+	// Program is the command the session ran, so a restored session runs the
+	// same agent with the same flags.
+	Program string `json:"program"`
+	// SessionID is the Claude conversation id, which `claude --resume` takes.
+	SessionID string `json:"session_id,omitempty"`
+	// TranscriptPath is the conversation on disk, copied into the restored
+	// session's own project directory when it starts.
+	TranscriptPath string `json:"transcript_path,omitempty"`
+	// Summary is the first thing the user said in that conversation, which is
+	// what makes one row tell itself apart from another.
+	Summary string `json:"summary,omitempty"`
+	// KilledAt is when it was killed, rendered as an age in the picker.
+	KilledAt time.Time `json:"killed_at"`
 }
 
 // StateManager combines instance storage and app state management
@@ -53,6 +97,9 @@ type State struct {
 	// so without a record of WHICH session it belongs to, a restarted Adroit
 	// finds a stack holding the ports and no way to say whose it is.
 	DevStackInstance string `json:"dev_stack_instance,omitempty"`
+	// KilledSessions are the sessions that have been killed and can still be
+	// restored, most recently killed first.
+	KilledSessions []KilledSession `json:"killed_sessions,omitempty"`
 }
 
 // DefaultState returns the default state
@@ -157,5 +204,32 @@ func (s *State) GetDevStackInstance() string {
 // title means no stack is running.
 func (s *State) SetDevStackInstance(title string) error {
 	s.DevStackInstance = title
+	return SaveState(s)
+}
+
+// GetKilledSessions returns the restorable sessions, most recently killed first.
+func (s *State) GetKilledSessions() []KilledSession {
+	return s.KilledSessions
+}
+
+// AddKilledSession records a session that was just killed, at the front of the
+// list.
+//
+// A conversation appears once however many times it is killed and restored: the
+// id is the identity, and a second record of the same one would offer the user
+// the same conversation twice with only the age to tell them apart.
+func (s *State) AddKilledSession(killed KilledSession) error {
+	kept := make([]KilledSession, 0, len(s.KilledSessions)+1)
+	kept = append(kept, killed)
+	for _, existing := range s.KilledSessions {
+		if killed.SessionID != "" && existing.SessionID == killed.SessionID {
+			continue
+		}
+		kept = append(kept, existing)
+	}
+	if len(kept) > maxKilledSessions {
+		kept = kept[:maxKilledSessions]
+	}
+	s.KilledSessions = kept
 	return SaveState(s)
 }
