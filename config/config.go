@@ -74,9 +74,38 @@ type Config struct {
 	// same upgrade reason as GitHubCIStatus. Switch it off on a metered or
 	// offline connection, or where the default branch is deliberately held back.
 	SyncBaseBranch *bool `json:"sync_base_branch,omitempty"`
-	// Dev describes the development stack a session can run. Nil disables the
-	// feature: there is no sensible default command for an arbitrary repository,
-	// and guessing one would run something unexpected in the worktree.
+	// Dev describes the development stack a session can run, for any repository
+	// with no entry of its own in Repos. Nil disables the feature: there is
+	// no sensible default command for an arbitrary repository, and guessing one
+	// would run something unexpected in the worktree.
+	//
+	// With more than one repository in play this is usually the wrong place to
+	// put a stack: `npm run dev` is an answer about one project, and running it
+	// in another repository's worktree is how you get a stack that fails in ways
+	// that have nothing to do with the code in front of you.
+	Dev *DevConfig `json:"dev,omitempty"`
+	// Repos holds the settings that are answers about ONE repository rather than
+	// about you, keyed by the path of the repository's root -- the main checkout,
+	// not a worktree, since every session of a repository shares them. A leading
+	// `~` is expanded and the path is cleaned, so the spelling you would type is
+	// the spelling that matches.
+	Repos map[string]*RepoConfig `json:"repos,omitempty"`
+}
+
+// RepoConfig overrides, for one repository, the settings that are properties of
+// the project rather than of the person running it.
+//
+// Every field is a pointer because absent and empty mean different things here:
+// no `branch_prefix` key inherits the global one, and `"branch_prefix": ""` is
+// an explicit "no prefix in this repository", which is unreachable otherwise.
+type RepoConfig struct {
+	// BranchPrefix replaces the global prefix for branches cut in this
+	// repository. A ticket convention is a property of the project -- "TASK-" is
+	// the right answer in one repository and noise in every other.
+	BranchPrefix *string `json:"branch_prefix,omitempty"`
+	// PreserveBranchCase replaces the global case policy for this repository.
+	PreserveBranchCase *bool `json:"preserve_branch_case,omitempty"`
+	// Dev is the development stack that runs this repository.
 	Dev *DevConfig `json:"dev,omitempty"`
 }
 
@@ -158,35 +187,168 @@ func (c *Config) SyncBaseBranchEnabled() bool {
 	return c.SyncBaseBranch == nil || *c.SyncBaseBranch
 }
 
+// DevFor returns the stack definition that runs repoPath, or nil if none does.
+//
+// An entry in DevByRepo wins; Dev is the fallback for a repository with none.
+// An entry that exists but has no command is an explicit "no stack here", and
+// does NOT fall back -- otherwise the only way to say "don't run the global
+// stack in this repo" would be to have no global stack at all.
+func (c *Config) DevFor(repoPath string) *DevConfig {
+	if c == nil {
+		return nil
+	}
+	if entry := c.repoEntry(repoPath); entry != nil && entry.Dev != nil {
+		return entry.Dev
+	}
+	return c.Dev
+}
+
+// AnyDev reports whether a stack is defined for any repository at all. It is
+// what decides whether the feature is worth mentioning in the interface, as
+// opposed to whether it can run here, which is DevFor.
+func (c *Config) AnyDev() bool {
+	if c == nil {
+		return false
+	}
+	if c.Dev != nil && strings.TrimSpace(c.Dev.Command) != "" {
+		return true
+	}
+	for _, v := range c.Repos {
+		if v != nil && v.Dev != nil && strings.TrimSpace(v.Dev.Command) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// repoEntry returns the configuration for a repository, or nil if it has none.
+func (c *Config) repoEntry(repoPath string) *RepoConfig {
+	key := repoKey(repoPath)
+	if c == nil || key == "" {
+		return nil
+	}
+	for k, v := range c.Repos {
+		if repoKey(k) == key {
+			return v
+		}
+	}
+	return nil
+}
+
+// BranchPrefixFor is the prefix for a branch cut in repoPath.
+func (c *Config) BranchPrefixFor(repoPath string) string {
+	if c == nil {
+		return ""
+	}
+	if entry := c.repoEntry(repoPath); entry != nil && entry.BranchPrefix != nil {
+		return *entry.BranchPrefix
+	}
+	return c.BranchPrefix
+}
+
+// PreserveBranchCaseFor is the case policy for a branch cut in repoPath.
+func (c *Config) PreserveBranchCaseFor(repoPath string) bool {
+	if c == nil {
+		return false
+	}
+	if entry := c.repoEntry(repoPath); entry != nil && entry.PreserveBranchCase != nil {
+		return *entry.PreserveBranchCase
+	}
+	return c.PreserveBranchCase
+}
+
+// repoKey normalises a repository path for comparison: `~` is expanded,
+// separators are cleaned up and a trailing one is dropped. Compared verbatim
+// after that -- not through EvalSymlinks, which would make the answer depend on
+// whether the repository happens to be reachable right now.
+func repoKey(path string) string {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return ""
+	}
+	if path == "~" || strings.HasPrefix(path, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			path = filepath.Join(home, strings.TrimPrefix(path, "~"))
+		}
+	}
+	return filepath.Clean(path)
+}
+
 // GetProgram returns the program to run. If Profiles is non-empty and
 // DefaultProgram matches a profile name, that profile's Program is returned.
-// Otherwise DefaultProgram is returned as-is.
+// Otherwise DefaultProgram is used.
 func (c *Config) GetProgram() string {
 	for _, p := range c.Profiles {
 		if p.Name == c.DefaultProgram {
-			return p.Program
+			return rehomeProgram(p.Program)
 		}
 	}
-	return c.DefaultProgram
+	return rehomeProgram(c.DefaultProgram)
+}
+
+// rehomeProgram repairs a command whose absolute path no longer exists.
+//
+// The config is written with the agent's path RESOLVED -- which it has to be,
+// since `claude` is often an install that only a login shell can find -- and an
+// absolute path under one machine's home directory is the one thing in this file
+// that cannot survive being copied to another. The session then fails in the
+// pane with "no such file or directory" and nothing says which file.
+//
+// Only an absolute first word that is missing is touched, so a command that
+// works is never second-guessed, and any arguments after it are kept.
+func rehomeProgram(program string) string {
+	fields := strings.Fields(program)
+	if len(fields) == 0 || !filepath.IsAbs(fields[0]) {
+		return program
+	}
+	if _, err := os.Stat(fields[0]); err == nil {
+		return program
+	}
+
+	name := filepath.Base(fields[0])
+	found, err := exec.LookPath(name)
+	if err != nil {
+		// Not on PATH either. A login shell may still know it -- that is the case
+		// GetClaudeCommand exists for -- but only for claude, and only there.
+		if name == defaultProgram {
+			if resolved, cmdErr := GetClaudeCommand(); cmdErr == nil {
+				found = resolved
+			}
+		}
+		if found == "" {
+			log.WarningLog.Printf("configured program %q does not exist and %q is not on PATH", fields[0], name)
+			return program
+		}
+	}
+
+	log.InfoLog.Printf("configured program %q is missing; using %q", fields[0], found)
+	return strings.Join(append([]string{found}, fields[1:]...), " ")
 }
 
 // GetProfiles returns a unified list of profiles. If Profiles is defined,
 // those are returned with the default profile first. Otherwise, a single
 // profile is synthesized from DefaultProgram.
+//
+// A picked profile's Program is launched directly, without passing through
+// GetProgram, so the same repair is applied here -- otherwise a config moved
+// between machines would work for the default agent and fail for every other.
+// Only Program: Name is what the picker displays and what the config keys on.
 func (c *Config) GetProfiles() []Profile {
 	if len(c.Profiles) == 0 {
-		return []Profile{{Name: c.DefaultProgram, Program: c.DefaultProgram}}
+		return []Profile{{Name: c.DefaultProgram, Program: rehomeProgram(c.DefaultProgram)}}
 	}
 	// Reorder so the default profile comes first.
 	profiles := make([]Profile, 0, len(c.Profiles))
 	for _, p := range c.Profiles {
 		if p.Name == c.DefaultProgram {
+			p.Program = rehomeProgram(p.Program)
 			profiles = append(profiles, p)
 			break
 		}
 	}
 	for _, p := range c.Profiles {
 		if p.Name != c.DefaultProgram {
+			p.Program = rehomeProgram(p.Program)
 			profiles = append(profiles, p)
 		}
 	}

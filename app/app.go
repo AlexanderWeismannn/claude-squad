@@ -73,6 +73,11 @@ type home struct {
 	storage *session.Storage
 	// appConfig stores persistent application configuration
 	appConfig *config.Config
+	// namingRepo is the repository a new session would be created in -- the
+	// working directory's -- resolved once at startup. The branch prefix and the
+	// case policy are per repository, and the branch is previewed on every
+	// keystroke, which is no place to walk the tree looking for a .git.
+	namingRepo string
 	// appState stores persistent application state like seen help screens
 	appState config.AppState
 
@@ -202,6 +207,10 @@ func newHome(ctx context.Context, program string, autoYes bool) *home {
 	}
 
 	devStack := dev.New(appConfig.Dev)
+	// Which stack runs a session is a question about its repository, not about
+	// the process: one Adroit drives sessions from every repository you have
+	// open, and `npm run dev` is an answer about exactly one of them.
+	devStack.SetResolver(appConfig.DevFor)
 
 	h := &home{
 		ctx:     ctx,
@@ -219,8 +228,14 @@ func newHome(ctx context.Context, program string, autoYes bool) *home {
 		devStack:  devStack,
 	}
 	h.list = ui.NewList(&h.spinner, autoYes)
-	h.list.SetBranchNaming(appConfig.BranchPrefix, appConfig.PreserveBranchCase)
+	// New sessions are always created in the working directory, so the naming
+	// rules the interface previews are that repository's -- resolved once here
+	// rather than per keystroke. A directory that is not a repository leaves the
+	// global rules in place; the creation itself will say so.
+	h.namingRepo, _ = git.RepoRoot(".")
+	h.list.SetBranchNaming(appConfig.BranchPrefixFor(h.namingRepo), appConfig.PreserveBranchCaseFor(h.namingRepo))
 	h.menu.SetDevEnabled(devStack.Configured())
+	h.menu.SetRestorable(len(appState.GetKilledSessions()) > 0)
 
 	// Load saved instances
 	instances, err := storage.LoadInstances()
@@ -236,7 +251,7 @@ func newHome(ctx context.Context, program string, autoYes bool) *home {
 	if title := appState.GetDevStackInstance(); title != "" {
 		for _, instance := range instances {
 			if instance.Title == title {
-				devStack.Adopt(title, instance.DevDir())
+				devStack.Adopt(title, instance.DevDir(), instance.RepoPath())
 				break
 			}
 		}
@@ -1190,6 +1205,17 @@ func (m *home) syncSelection() {
 	m.tabbedWindow.UpdateDiff(selected)
 	m.tabbedWindow.SetInstance(selected)
 	m.menu.SetInstance(selected)
+
+	// The stack is per repository, so what `d` would do here depends on which
+	// row the cursor is on. Pointed on every selection sync rather than only on
+	// a move: the list also changes under the cursor as sessions are added,
+	// killed and restored.
+	repo := ""
+	if selected != nil {
+		repo = selected.RepoPath()
+	}
+	m.devStack.Point(repo)
+	m.menu.SetDevEnabled(m.devStack.Configured())
 }
 
 // instanceChanged updates the preview pane, menu, and diff pane based on the selected instance. It returns an error
@@ -1253,14 +1279,19 @@ type devStackStartedMsg struct {
 // answer. Blocking the loop for that would freeze the interface over exactly the
 // interval the user most wants to watch.
 func (m *home) startDevStack() tea.Cmd {
-	if !m.devStack.Configured() {
-		return m.handleError(fmt.Errorf(
-			"no dev stack is configured: add a \"dev\" block to the Adroit config"))
-	}
-
 	selected := m.list.GetSelectedInstance()
 	if selected == nil || selected.Status == session.Loading {
 		return nil
+	}
+	// Asked of the selected session's repository rather than of the config as a
+	// whole: a stack defined for another repository is not one that can run here,
+	// and saying "no dev stack is configured" to someone who has three would be a
+	// lie.
+	repoPath := selected.RepoPath()
+	if cfg := m.appConfig.DevFor(repoPath); cfg == nil || strings.TrimSpace(cfg.Command) == "" {
+		return m.handleError(fmt.Errorf(
+			"no dev stack is configured for %s: add an entry under \"dev_by_repo\" in the Adroit config",
+			filepath.Base(filepath.Clean(repoPath))))
 	}
 	if selected.Status == session.Paused {
 		return m.handleError(fmt.Errorf("session %s is paused: resume it before running its stack", selected.Title))
@@ -1289,7 +1320,7 @@ func (m *home) startDevStack() tea.Cmd {
 
 	stack := m.devStack
 	return func() tea.Msg {
-		return devStackStartedMsg{title: title, err: stack.Start(title, dir)}
+		return devStackStartedMsg{title: title, err: stack.Start(title, dir, repoPath)}
 	}
 }
 
@@ -1307,7 +1338,8 @@ func (m *home) syncNaming(on bool) {
 	if n := m.list.NumInstances(); n > 0 {
 		title = m.list.GetInstances()[n-1].Title
 	}
-	m.list.SetNaming(true, git.PreviewBranchName(m.appConfig.BranchPrefix, m.appConfig.PreserveBranchCase, title))
+	m.list.SetNaming(true, git.PreviewBranchName(
+		m.appConfig.BranchPrefixFor(m.namingRepo), m.appConfig.PreserveBranchCaseFor(m.namingRepo), title))
 }
 
 func (m *home) instanceChanged() tea.Cmd {

@@ -48,7 +48,7 @@ func TestStackStartsSwitchesAndStops(t *testing.T) {
 	s := dev.New(cfg)
 	t.Cleanup(func() { _ = s.Stop() })
 
-	if err := s.Start("alpha", wtA); err != nil {
+	if err := s.Start("alpha", wtA, ""); err != nil {
 		t.Fatalf("Start(alpha): %v", err)
 	}
 	waitReady(t, s, "alpha")
@@ -59,7 +59,7 @@ func TestStackStartsSwitchesAndStops(t *testing.T) {
 
 	// The switch: same port, different worktree. If the teardown did not wait for
 	// the port, the new listener never binds and this stays red forever.
-	if err := s.Start("beta", wtB); err != nil {
+	if err := s.Start("beta", wtB, ""); err != nil {
 		t.Fatalf("Start(beta): %v", err)
 	}
 	waitReady(t, s, "beta")
@@ -112,7 +112,7 @@ func TestStackRefusesToStartOntoAHeldPort(t *testing.T) {
 	s := dev.New(cfg)
 	t.Cleanup(func() { _ = s.Stop() })
 
-	err = s.Start("alpha", t.TempDir())
+	err = s.Start("alpha", t.TempDir(), "")
 	if err == nil {
 		t.Fatal("Start() onto a held port must fail")
 	}
@@ -144,7 +144,7 @@ func TestStopKillsAChildInItsOwnProcessGroup(t *testing.T) {
 	s := dev.New(cfg)
 	t.Cleanup(func() { _ = s.Stop() })
 
-	if err := s.Start("alpha", home); err != nil {
+	if err := s.Start("alpha", home, ""); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 

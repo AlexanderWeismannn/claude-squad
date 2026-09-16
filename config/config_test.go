@@ -3,6 +3,7 @@ package config
 import (
 	"adroit/log"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -204,26 +205,26 @@ func TestLoadConfig(t *testing.T) {
 
 func TestGetProgram(t *testing.T) {
 	t.Run("no profiles returns default_program as-is", func(t *testing.T) {
-		cfg := &Config{DefaultProgram: "/usr/local/bin/claude"}
-		assert.Equal(t, "/usr/local/bin/claude", cfg.GetProgram())
+		cfg := &Config{DefaultProgram: "/opt/agents/demo-agent"}
+		assert.Equal(t, "/opt/agents/demo-agent", cfg.GetProgram())
 	})
 
 	t.Run("profiles defined and default_program matches a profile name", func(t *testing.T) {
 		cfg := &Config{
 			DefaultProgram: "claude",
 			Profiles: []Profile{
-				{Name: "claude", Program: "/usr/local/bin/claude"},
+				{Name: "claude", Program: "/opt/agents/demo-agent"},
 				{Name: "aider", Program: "aider --model ollama_chat/gemma3:1b"},
 			},
 		}
-		assert.Equal(t, "/usr/local/bin/claude", cfg.GetProgram())
+		assert.Equal(t, "/opt/agents/demo-agent", cfg.GetProgram())
 	})
 
 	t.Run("profiles defined but default_program does not match any profile", func(t *testing.T) {
 		cfg := &Config{
 			DefaultProgram: "some-other-program",
 			Profiles: []Profile{
-				{Name: "claude", Program: "/usr/local/bin/claude"},
+				{Name: "claude", Program: "/opt/agents/demo-agent"},
 			},
 		}
 		assert.Equal(t, "some-other-program", cfg.GetProgram())
@@ -232,18 +233,18 @@ func TestGetProgram(t *testing.T) {
 
 func TestGetProfiles(t *testing.T) {
 	t.Run("no profiles returns single synthetic profile", func(t *testing.T) {
-		cfg := &Config{DefaultProgram: "/usr/local/bin/claude"}
+		cfg := &Config{DefaultProgram: "/opt/agents/demo-agent"}
 		profiles := cfg.GetProfiles()
 		assert.Len(t, profiles, 1)
-		assert.Equal(t, "/usr/local/bin/claude", profiles[0].Name)
-		assert.Equal(t, "/usr/local/bin/claude", profiles[0].Program)
+		assert.Equal(t, "/opt/agents/demo-agent", profiles[0].Name)
+		assert.Equal(t, "/opt/agents/demo-agent", profiles[0].Program)
 	})
 
 	t.Run("profiles defined returns them with default first", func(t *testing.T) {
 		cfg := &Config{
 			DefaultProgram: "aider",
 			Profiles: []Profile{
-				{Name: "claude", Program: "/usr/local/bin/claude"},
+				{Name: "claude", Program: "/opt/agents/demo-agent"},
 				{Name: "aider", Program: "aider --model gemma"},
 			},
 		}
@@ -257,7 +258,7 @@ func TestGetProfiles(t *testing.T) {
 		cfg := &Config{
 			DefaultProgram: "other",
 			Profiles: []Profile{
-				{Name: "claude", Program: "/usr/local/bin/claude"},
+				{Name: "claude", Program: "/opt/agents/demo-agent"},
 				{Name: "aider", Program: "aider --model gemma"},
 			},
 		}
@@ -302,4 +303,149 @@ func TestSaveConfig(t *testing.T) {
 		assert.Equal(t, testConfig.DaemonPollInterval, loadedConfig.DaemonPollInterval)
 		assert.Equal(t, testConfig.BranchPrefix, loadedConfig.BranchPrefix)
 	})
+}
+
+// One Adroit drives sessions from every repository you have open, so "which
+// stack" is a question about the repository under the cursor, not about the
+// process. Without this, `d` in any repository ran whichever project happened to
+// own the single global `dev` block.
+func TestDevForPicksTheRepositorysOwnStack(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Skipf("no home directory: %v", err)
+	}
+
+	cfg := &Config{
+		Dev: &DevConfig{Command: "global"},
+		Repos: map[string]*RepoConfig{
+			"~/postilize":    {Dev: &DevConfig{Command: "npm run dev"}},
+			"/srv/other-app": {Dev: &DevConfig{Command: "cargo watch -x run"}},
+			"/srv/no-stack":  {Dev: &DevConfig{Command: ""}},
+		},
+	}
+
+	tests := []struct {
+		name string
+		repo string
+		want string
+	}{
+		{"an entry of its own wins", filepath.Join(home, "postilize"), "npm run dev"},
+		{"a tilde key matches the expanded path", filepath.Join(home, "postilize") + "/", "npm run dev"},
+		{"an untidy path is cleaned before matching", "/srv/other-app/../other-app", "cargo watch -x run"},
+		{"a repository with no entry falls back", "/srv/unknown", "global"},
+		// Otherwise the only way to say "not here" would be to have no global
+		// stack at all, which takes it away from every other repository too.
+		{"an entry with no command is an explicit no", "/srv/no-stack", ""},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := cfg.DevFor(tc.repo)
+			if got == nil {
+				t.Fatalf("DevFor(%q) = nil, want command %q", tc.repo, tc.want)
+			}
+			if got.Command != tc.want {
+				t.Fatalf("DevFor(%q).Command = %q, want %q", tc.repo, got.Command, tc.want)
+			}
+		})
+	}
+
+	if got := (&Config{}).DevFor("/srv/anything"); got != nil {
+		t.Fatalf("DevFor with nothing configured = %+v, want nil", got)
+	}
+}
+
+// AnyDev decides whether the feature is worth mentioning at all, which is a
+// different question from whether it can run in the repository under the cursor.
+func TestAnyDevSeesAPerRepoStackWithNoGlobalOne(t *testing.T) {
+	if (&Config{}).AnyDev() {
+		t.Fatal("an empty config has no stack")
+	}
+	if (&Config{Dev: &DevConfig{Command: "   "}}).AnyDev() {
+		t.Fatal("a blank command is not a stack")
+	}
+	onlyPerRepo := &Config{Repos: map[string]*RepoConfig{"/srv/app": {Dev: &DevConfig{Command: "make dev"}}}}
+	if !onlyPerRepo.AnyDev() {
+		t.Fatal("a per-repo stack with no global one still counts")
+	}
+}
+
+// A ticket convention is a property of the project. "TASK-" is the right prefix
+// in one repository and noise in every other, and one global prefix stamped it
+// on every branch the tool ever cut.
+func TestBranchNamingIsPerRepository(t *testing.T) {
+	none := ""
+	yes, no := true, false
+
+	cfg := &Config{
+		BranchPrefix:       "alexander/",
+		PreserveBranchCase: false,
+		Repos: map[string]*RepoConfig{
+			"/srv/ticketed": {BranchPrefix: strPtr("TASK-"), PreserveBranchCase: &yes},
+			// Reachable only because the field is a pointer: an empty string in a
+			// plain string field is indistinguishable from an absent key.
+			"/srv/bare":  {BranchPrefix: &none},
+			"/srv/cased": {PreserveBranchCase: &no},
+		},
+	}
+
+	tests := []struct {
+		repo         string
+		wantPrefix   string
+		wantPreserve bool
+	}{
+		{"/srv/ticketed", "TASK-", true},
+		{"/srv/bare", "", false},
+		{"/srv/cased", "alexander/", false},
+		{"/srv/unlisted", "alexander/", false},
+	}
+	for _, tc := range tests {
+		if got := cfg.BranchPrefixFor(tc.repo); got != tc.wantPrefix {
+			t.Errorf("BranchPrefixFor(%q) = %q, want %q", tc.repo, got, tc.wantPrefix)
+		}
+		if got := cfg.PreserveBranchCaseFor(tc.repo); got != tc.wantPreserve {
+			t.Errorf("PreserveBranchCaseFor(%q) = %v, want %v", tc.repo, got, tc.wantPreserve)
+		}
+	}
+}
+
+func strPtr(s string) *string { return &s }
+
+// The config records the agent's path RESOLVED, because `claude` is often an
+// install only a login shell can find. That absolute path under one machine's
+// home directory is the one thing here that cannot survive being copied to
+// another, and the session failed in the pane with "no such file or directory".
+func TestGetProgramRepairsAPathFromAnotherMachine(t *testing.T) {
+	real, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skipf("no sh on PATH: %v", err)
+	}
+
+	gone := filepath.Join("/home", "someone-else", ".local", "bin", "sh")
+	got := (&Config{DefaultProgram: gone}).GetProgram()
+	if got != real {
+		t.Fatalf("GetProgram() = %q, want it re-resolved to %q", got, real)
+	}
+
+	// Arguments belong to the command, not to the path, and survive the repair.
+	got = (&Config{DefaultProgram: gone + " -c true"}).GetProgram()
+	if got != real+" -c true" {
+		t.Fatalf("GetProgram() = %q, want the arguments kept", got)
+	}
+
+	// A command that works is never second-guessed, and a bare name is left for
+	// the shell to resolve as it always was.
+	if got := (&Config{DefaultProgram: real}).GetProgram(); got != real {
+		t.Fatalf("GetProgram() = %q, want the existing path untouched", got)
+	}
+	if got := (&Config{DefaultProgram: "some-agent --flag"}).GetProgram(); got != "some-agent --flag" {
+		t.Fatalf("GetProgram() = %q, want a relative command left alone", got)
+	}
+
+	// Nothing to fall back to: better the original path in the error than a
+	// silent substitution of something else.
+	missing := "/nowhere/definitely-not-a-real-program-xyz"
+	if got := (&Config{DefaultProgram: missing}).GetProgram(); got != missing {
+		t.Fatalf("GetProgram() = %q, want the unresolvable path returned as-is", got)
+	}
 }

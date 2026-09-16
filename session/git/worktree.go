@@ -87,14 +87,23 @@ func applyBranchPrefix(prefix, sessionName string) string {
 	return prefix + sessionName
 }
 
-func resolveWorktreePaths(repoPath string, branchName string, preserveCase bool) (resolvedRepo string, worktreePath string, err error) {
-	absPath, err := filepath.Abs(repoPath)
+// RepoRoot is the root of the repository containing path.
+//
+// Exported because the branch prefix and the case policy are per repository, and
+// a caller with only a working directory in hand -- the naming overlay, which
+// runs before any worktree exists -- has to resolve the root before it can ask
+// the config anything.
+func RepoRoot(path string) (string, error) {
+	absPath, err := filepath.Abs(path)
 	if err != nil {
-		log.ErrorLog.Printf("git worktree path abs error, falling back to repoPath %s: %s", repoPath, err)
-		absPath = repoPath
+		log.ErrorLog.Printf("git worktree path abs error, falling back to repoPath %s: %s", path, err)
+		absPath = path
 	}
+	return findGitRepoRoot(absPath)
+}
 
-	resolvedRepo, err = findGitRepoRoot(absPath)
+func resolveWorktreePaths(repoPath string, branchName string, preserveCase bool) (resolvedRepo string, worktreePath string, err error) {
+	resolvedRepo, err = RepoRoot(repoPath)
 	if err != nil {
 		return "", "", err
 	}
@@ -113,12 +122,22 @@ func resolveWorktreePaths(repoPath string, branchName string, preserveCase bool)
 // NewGitWorktree creates a new GitWorktree instance
 func NewGitWorktree(repoPath string, sessionName string) (tree *GitWorktree, branchname string, err error) {
 	cfg := config.LoadConfig()
-	branchName := applyBranchPrefix(cfg.BranchPrefix, sessionName)
+
+	// The root is resolved before the name is derived, not after: the prefix and
+	// the case policy are answers about a REPOSITORY, and repoPath at this point
+	// is only some directory inside one.
+	root, err := RepoRoot(repoPath)
+	if err != nil {
+		return nil, "", err
+	}
+	preserveCase := cfg.PreserveBranchCaseFor(root)
+
+	branchName := applyBranchPrefix(cfg.BranchPrefixFor(root), sessionName)
 	// Sanitize the final branch name to handle invalid characters from any source
 	// (e.g., backslashes from Windows domain usernames like DOMAIN\user)
-	branchName = sanitizeBranchName(branchName, cfg.PreserveBranchCase)
+	branchName = sanitizeBranchName(branchName, preserveCase)
 
-	repoPath, worktreePath, err := resolveWorktreePaths(repoPath, branchName, cfg.PreserveBranchCase)
+	repoPath, worktreePath, err := resolveWorktreePaths(root, branchName, preserveCase)
 	if err != nil {
 		return nil, "", err
 	}
@@ -137,7 +156,11 @@ func NewGitWorktreeFromBranch(repoPath string, branchName string, sessionName st
 	// The branch already exists and is used verbatim; the flag only affects the
 	// worktree directory name derived from it.
 	cfg := config.LoadConfig()
-	repoPath, worktreePath, err := resolveWorktreePaths(repoPath, branchName, cfg.PreserveBranchCase)
+	root, err := RepoRoot(repoPath)
+	if err != nil {
+		return nil, err
+	}
+	repoPath, worktreePath, err := resolveWorktreePaths(root, branchName, cfg.PreserveBranchCaseFor(root))
 	if err != nil {
 		return nil, err
 	}

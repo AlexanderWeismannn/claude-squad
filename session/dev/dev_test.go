@@ -245,7 +245,7 @@ func TestUnconfiguredStackRefusesToStart(t *testing.T) {
 	if s.Configured() {
 		t.Fatal("a nil config must not read as configured")
 	}
-	if err := s.Start("x", t.TempDir()); err == nil {
+	if err := s.Start("x", t.TempDir(), ""); err == nil {
 		t.Fatal("Start() on an unconfigured stack must fail")
 	}
 	// And every accessor has to stay safe: the app holds one of these always.
@@ -306,7 +306,7 @@ func TestStackRefusesAConcurrentStart(t *testing.T) {
 	s.starting = true
 	s.mu.Unlock()
 
-	err := s.Start("beta", t.TempDir())
+	err := s.Start("beta", t.TempDir(), "")
 	if err == nil {
 		t.Fatal("a concurrent Start must be refused")
 	}
@@ -394,4 +394,74 @@ func TestPortOwnerCwdRefreshesAStaleListing(t *testing.T) {
 // the user's own dev server -- off a twice-a-second clock forever.
 func TestSteadyIntervalIsSlowerThanTheTick(t *testing.T) {
 	require.Greater(t, steadyInterval, 500*time.Millisecond)
+}
+
+// The stack is a singleton, but which definition it runs is a question about the
+// repository under the cursor. Gating and header sizing therefore have to follow
+// the selection, and a start has to resolve from the repository it was asked
+// for -- not from whichever one the cursor drifted to while it was starting.
+func TestStackResolvesTheDefinitionPerRepository(t *testing.T) {
+	isolateSession(t)
+
+	web := &config.DevConfig{Command: "npm run dev", Checks: []config.DevCheck{
+		{Name: "web", Type: "tcp", Target: "127.0.0.1:1"},
+		{Name: "api", Type: "tcp", Target: "127.0.0.1:2"},
+	}}
+	cli := &config.DevConfig{Command: "cargo watch -x run"}
+
+	s := New(nil)
+	s.SetResolver(func(repoPath string) *config.DevConfig {
+		switch repoPath {
+		case "/srv/web":
+			return web
+		case "/srv/cli":
+			return cli
+		}
+		return nil
+	})
+
+	s.Point("/srv/web")
+	require.True(t, s.Configured(), "the selected repository has a stack")
+	require.Equal(t, 2, s.CheckCount(), "the header sizes itself from the selected repository's checks")
+
+	s.Point("/srv/cli")
+	require.True(t, s.Configured())
+	require.Equal(t, 0, s.CheckCount(), "a stack with no checks has no lamps")
+
+	// The whole point of the change: a repository with no entry does not borrow
+	// another project's stack.
+	s.Point("/srv/unconfigured")
+	require.False(t, s.Configured(), "a repository with no definition has no stack")
+	require.Equal(t, 0, s.CheckCount())
+
+	// Named in the error, so it is clear which repository needs the entry.
+	err := s.Start("session", t.TempDir(), "/srv/unconfigured")
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "unconfigured")
+	require.Contains(t, err.Error(), "dev_by_repo")
+}
+
+// Start reads the repository it was handed rather than whatever Point last saw:
+// it runs off the UI loop, and the cursor is free to move in between.
+func TestStackStartIgnoresTheSelectionItWasNotGiven(t *testing.T) {
+	isolateSession(t)
+
+	s := New(nil)
+	s.SetResolver(func(repoPath string) *config.DevConfig {
+		if repoPath == "/srv/real" {
+			return &config.DevConfig{Command: "true"}
+		}
+		return nil
+	})
+
+	// The cursor has moved to a repository with no stack, but the start was asked
+	// for the one that has one.
+	s.Point("/srv/elsewhere")
+	require.NoError(t, s.Start("session", t.TempDir(), "/srv/real"))
+	t.Cleanup(func() { _ = s.Stop() })
+
+	// And while it runs, the lamps and gating describe the stack that is up --
+	// not the repository the cursor happens to be on.
+	require.True(t, s.Configured(), "a running stack is configured whatever the cursor is on")
+	require.Equal(t, "session", s.RunningFor())
 }

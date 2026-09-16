@@ -191,6 +191,94 @@ picker you navigate with `←`/`→`.
 With no profiles defined, `default_program` is used directly as the launch
 command (the default is `claude`).
 
+A bare name like `"claude"` is resolved on `PATH` at launch, and is what you want
+in a config shared between machines. Adroit writes the *resolved* path when it
+creates a config — `claude` is often an install only a login shell can find — so
+copying that file elsewhere leaves it pointing at a path that does not exist
+there. It repairs itself: an absolute program that is missing is looked up again
+by name, keeping any arguments after it.
+
+#### Per-repository settings
+
+Some settings are answers about *you* and some are answers about a *project*.
+The second kind live under `repos`, keyed by the path of the repository root (the
+main checkout, not a worktree — every session of a repository shares them). A
+leading `~` is expanded, and anything a repository does not override falls back
+to the top-level value:
+
+```json
+{
+  "branch_prefix": "alexander/",
+  "repos": {
+    "~/postilize": {
+      "branch_prefix": "TASK-",
+      "preserve_branch_case": true,
+      "dev": { "command": "npm run dev" }
+    },
+    "~/other-app": {
+      "branch_prefix": "",
+      "dev": { "command": "cargo watch -x run" }
+    }
+  }
+}
+```
+
+| Field                  | Overrides                                        |
+|------------------------|--------------------------------------------------|
+| `branch_prefix`        | The prefix on branches cut in this repository    |
+| `preserve_branch_case` | The case policy for those branch names           |
+| `dev`                  | The development stack that runs this repository  |
+
+`"branch_prefix": ""` means *no prefix here*, which is different from leaving the
+key out (inherit the global one). A ticket convention is a property of the
+project — `TASK-` is the right answer in one repository and noise in every other.
+
+#### The dev stack
+
+`d` runs a project's development stack — servers, watchers, a queue worker — in
+the selected session's worktree, and the Run tab shows its output with a
+readiness lamp per check. It is a **singleton**: the ports it binds and the
+services it talks to are machine-wide, so pointing it at another session tears
+the old one down.
+
+```json
+{
+  "repos": {
+    "~/postilize": {
+      "dev": {
+        "command": "npm run dev",
+        "env": { "PORT": "3000" },
+        "checks": [
+          { "name": "redis", "type": "tcp", "target": "127.0.0.1:6379",
+            "start_command": "sudo service redis-server start" },
+          { "name": "web", "type": "http", "target": "http://127.0.0.1:3000/",
+            "own_cwd": true }
+        ],
+        "open_url": "http://localhost:3000",
+        "ready_timeout_seconds": 240
+      }
+    }
+  }
+}
+```
+
+| Field                   | Description                                                              |
+|-------------------------|--------------------------------------------------------------------------|
+| `command`               | One shell command that runs the whole stack, from the worktree root      |
+| `env`                   | Added to the inherited environment                                       |
+| `checks`                | Readiness lamps, polled together — `tcp` or `http`                       |
+| `checks[].start_command`| Run once if that check is down at launch, for a shared service you don't own |
+| `checks[].own_cwd`      | Require the process holding the port to be running inside *this* worktree |
+| `open_url`              | Opened once, when every lamp is green                                    |
+| `ready_timeout_seconds` | Bounds the wait for the lamps (default 180)                              |
+
+A top-level `dev` block still works and applies to any repository with no entry
+of its own. With more than one repository in play that is usually not what you
+want — `npm run dev` is an answer about one project, and running it in another
+repository's worktree fails in ways that have nothing to do with the code in
+front of you. An entry that exists but has an empty `command` means "no stack
+here" and does *not* fall back.
+
 ### Differences from claude-squad
 
 The worktree and tmux foundation is claude-squad's. On top of it:

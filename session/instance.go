@@ -318,6 +318,20 @@ func (i *Instance) RepoName() (string, error) {
 	return i.gitWorktree.GetRepoName(), nil
 }
 
+// RepoPath is the root of the repository this session belongs to -- the main
+// checkout, never the worktree, so every session of a repository resolves to the
+// same per-repository configuration.
+//
+// Unlike RepoName it does not require the session to have started. It is read to
+// decide what `d` would run, which the interface answers for a session that has
+// not started yet, and the path the session was created from is already right.
+func (i *Instance) RepoPath() string {
+	if i.gitWorktree != nil {
+		return i.gitWorktree.GetRepoPath()
+	}
+	return i.Path
+}
+
 func (i *Instance) SetStatus(status Status) {
 	// Running is the only status the content hash can assert on its own, and for
 	// a program whose interface cannot be parsed it is the sole evidence the

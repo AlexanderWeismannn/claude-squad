@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -53,8 +54,20 @@ type Status struct {
 
 // Stack owns the singleton development stack.
 type Stack struct {
-	mu       sync.Mutex
-	cfg      *config.DevConfig
+	mu sync.Mutex
+	// resolve answers which definition runs a given repository. Nil falls back
+	// to fallback for everything, which is what New alone gives you.
+	resolve func(repoPath string) *config.DevConfig
+	// fallback is the definition used when resolve is nil.
+	fallback *config.DevConfig
+	// cfg is the definition the RUNNING stack was started from. It has to
+	// outlive the selection: Stop waits on the ports of the stack it is tearing
+	// down, and Poll probes the checks of the one that is up -- neither of which
+	// is necessarily the repository the cursor is on.
+	cfg *config.DevConfig
+	// sel is the definition `d` would start for the selected repository. What
+	// the interface gates and sizes itself from when nothing is running.
+	sel      *config.DevConfig
 	tmux     *tmux.TmuxSession
 	title    string
 	worktree string
@@ -89,9 +102,56 @@ type Stack struct {
 // rather than within half a second.
 const steadyInterval = 5 * time.Second
 
-// New builds the stack manager. cfg may be nil, which disables the feature.
+// New builds the stack manager with one definition used for every repository.
+// cfg may be nil, which disables the feature until a resolver is installed.
 func New(cfg *config.DevConfig) *Stack {
-	return &Stack{cfg: cfg}
+	return &Stack{fallback: cfg, sel: cfg}
+}
+
+// SetResolver installs the per-repository lookup. It replaces the definition
+// passed to New for every repository, including the ones the resolver answers
+// nil for -- a repository with no stack has no stack, rather than borrowing
+// another project's.
+func (s *Stack) SetResolver(fn func(repoPath string) *config.DevConfig) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.resolve = fn
+	s.sel = nil
+}
+
+// Point tells the stack which repository the cursor is on, so that the key
+// gating and the lamp header describe the stack `d` would start here rather than
+// whichever one was configured first. Ignored while a stack is running: what is
+// on screen then is that stack's output, and its own lamps are what belong above
+// it.
+func (s *Stack) Point(repoPath string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sel = s.lookupLocked(repoPath)
+}
+
+// lookupLocked resolves a repository's definition. Callers hold the mutex.
+func (s *Stack) lookupLocked(repoPath string) *config.DevConfig {
+	if s.resolve != nil {
+		return s.resolve(repoPath)
+	}
+	return s.fallback
+}
+
+// activeLocked is the definition the interface should describe: the running
+// stack's while one is up, otherwise the selected repository's. Callers hold the
+// mutex.
+func (s *Stack) activeLocked() *config.DevConfig {
+	if s.tmux != nil {
+		return s.cfg
+	}
+	return s.sel
 }
 
 // CheckCount is how many readiness lamps the stack has. Read from the config
@@ -99,31 +159,51 @@ func New(cfg *config.DevConfig) *Stack {
 // the pane sizes its header from this, and a header that changed height as the
 // lamps arrived would shift the output under it.
 func (s *Stack) CheckCount() int {
-	if s == nil || s.cfg == nil {
+	if s == nil {
 		return 0
 	}
-	return len(s.cfg.Checks)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cfg := s.activeLocked()
+	if cfg == nil {
+		return 0
+	}
+	return len(cfg.Checks)
 }
 
-// Configured reports whether a dev stack is defined at all.
+// Configured reports whether there is a stack to show or start right now --
+// the running one, or the selected repository's.
 func (s *Stack) Configured() bool {
-	return s != nil && s.cfg != nil && strings.TrimSpace(s.cfg.Command) != ""
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cfg := s.activeLocked()
+	return cfg != nil && strings.TrimSpace(cfg.Command) != ""
 }
 
 // Adopt re-attaches to a stack left running by a previous Adroit process. The
 // tmux session outlives the app, so without this a restart would show no stack
 // while one is still holding the ports -- and then fail to start a new one.
-func (s *Stack) Adopt(title, worktree string) {
-	if !s.Configured() || title == "" {
+func (s *Stack) Adopt(title, worktree, repoPath string) {
+	if s == nil || title == "" {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	ts := tmux.NewTmuxSession(SessionName, s.cfg.Command)
+	// The running stack's own definition, not the selected repository's: this is
+	// the session that is already up, and it was started from repoPath's.
+	cfg := s.lookupLocked(repoPath)
+	if cfg == nil || strings.TrimSpace(cfg.Command) == "" {
+		return
+	}
+	ts := tmux.NewTmuxSession(SessionName, cfg.Command)
 	if !ts.DoesSessionExist() {
 		return
 	}
+	s.cfg = cfg
 	s.tmux = ts
 	s.title = title
 	s.worktree = worktree
@@ -261,9 +341,16 @@ func (s *Stack) Stop() error {
 //
 // Blocking, and slow by design -- it waits for ports to be released and for
 // shared services to come up. Callers run it off the UI loop.
-func (s *Stack) Start(title, worktree string) error {
-	if !s.Configured() {
-		return fmt.Errorf("no dev stack is configured: add a \"dev\" block to the Adroit config")
+func (s *Stack) Start(title, worktree, repoPath string) error {
+	// Resolved from the repository being started rather than from whatever the
+	// cursor last pointed at: this runs off the UI loop, and the selection is
+	// free to move between the keypress and here.
+	s.mu.Lock()
+	cfg := s.lookupLocked(repoPath)
+	s.mu.Unlock()
+
+	if cfg == nil || strings.TrimSpace(cfg.Command) == "" {
+		return fmt.Errorf("no dev stack is configured for %s: add an entry under \"dev_by_repo\" in the Adroit config", repoDescription(repoPath))
 	}
 	if worktree == "" {
 		return fmt.Errorf("session %s has no worktree to run a stack in", title)
@@ -296,9 +383,16 @@ func (s *Stack) Start(title, worktree string) error {
 		return err
 	}
 
+	// Only now, once the previous stack is down: Stop waits on the ports named by
+	// the definition that stack was started from, and overwriting cfg any earlier
+	// would have it wait on this repository's ports instead.
+	s.mu.Lock()
+	s.cfg = cfg
+	s.mu.Unlock()
+
 	// A session left by a previous Adroit process holds the ports just as firmly.
 	grace := portGrace
-	if stale := tmux.NewTmuxSession(SessionName, s.cfg.Command); stale.DoesSessionExist() {
+	if stale := tmux.NewTmuxSession(SessionName, cfg.Command); stale.DoesSessionExist() {
 		killPaneTree(tmux.TmuxPrefix + SessionName)
 		_ = stale.Close()
 		grace = portReleaseTimeout
@@ -309,8 +403,8 @@ func (s *Stack) Start(title, worktree string) error {
 	// session that was killed a moment ago, a hand-run server in another terminal
 	// -- and launching into one produces EADDRINUSE, which surfaces as a lamp
 	// that never goes green and says nothing about why.
-	waitPortsFree(s.cfg, grace)
-	if held := portsStillHeld(s.cfg); len(held) > 0 {
+	waitPortsFree(cfg, grace)
+	if held := portsStillHeld(cfg); len(held) > 0 {
 		err := fmt.Errorf("cannot start the stack: %s", strings.Join(held, "; "))
 		s.fail(err)
 		return err
@@ -318,11 +412,11 @@ func (s *Stack) Start(title, worktree string) error {
 
 	s.mu.Lock()
 	s.title, s.worktree = title, worktree
-	s.lamps = pendingLamps(s.cfg.Checks)
+	s.lamps = pendingLamps(cfg.Checks)
 	s.phase = "starting shared services"
 	s.mu.Unlock()
 
-	if err := s.ensureServices(worktree); err != nil {
+	if err := s.ensureServices(cfg, worktree); err != nil {
 		s.fail(err)
 		return err
 	}
@@ -331,7 +425,7 @@ func (s *Stack) Start(title, worktree string) error {
 	s.phase = "launching the stack"
 	s.mu.Unlock()
 
-	ts := tmux.NewTmuxSession(SessionName, buildCommand(s.cfg))
+	ts := tmux.NewTmuxSession(SessionName, buildCommand(cfg))
 	if err := ts.Start(worktree); err != nil {
 		err = fmt.Errorf("failed to start the dev stack: %w", err)
 		s.fail(err)
@@ -352,8 +446,8 @@ func (s *Stack) Start(title, worktree string) error {
 // ensureServices runs the StartCommand of any check that is failing before the
 // stack starts. These are shared services the stack needs but does not own -- a
 // system Redis -- so they are started once, not supervised.
-func (s *Stack) ensureServices(worktree string) error {
-	for _, c := range s.cfg.Checks {
+func (s *Stack) ensureServices(cfg *config.DevConfig, worktree string) error {
+	for _, c := range cfg.Checks {
 		if c.StartCommand == "" || probe(c, worktree).State == LampUp {
 			continue
 		}
@@ -625,4 +719,14 @@ func firstLine(s string) string {
 		return s[:i]
 	}
 	return s
+}
+
+// repoDescription names a repository in an error the user reads. The base name
+// is what they call it; the empty case is a session with no repository to name,
+// which is rare enough not to deserve a worse sentence.
+func repoDescription(repoPath string) string {
+	if strings.TrimSpace(repoPath) == "" {
+		return "this repository"
+	}
+	return filepath.Base(filepath.Clean(repoPath))
 }

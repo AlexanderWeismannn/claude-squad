@@ -2,6 +2,7 @@ package git
 
 import (
 	"adroit/log"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -395,5 +396,67 @@ func TestSetupNewWorktreeDoesNotTouchADivergedDefaultBranch(t *testing.T) {
 	}
 	if g.baseCommitSHA == remoteHead {
 		t.Fatal("the session must branch from the local master, not from origin/master")
+	}
+}
+
+// A ticket convention belongs to the project, so the prefix a session's branch
+// gets has to be read for the repository the session is being created in --
+// after the root is resolved, since until then there is only some directory
+// inside one.
+func TestNewGitWorktreeUsesThePerRepoBranchPrefix(t *testing.T) {
+	tempHome := withTempHome(t)
+
+	repoPath := filepath.Join(t.TempDir(), "ticketed")
+	mustRunGit(t, "", "init", repoPath)
+
+	cfg := map[string]any{
+		"branch_prefix": "alexander/",
+		"repos": map[string]any{
+			repoPath: map[string]any{"branch_prefix": "TASK-", "preserve_branch_case": true},
+		},
+	}
+	writeAdroitConfig(t, tempHome, cfg)
+
+	// Created from a subdirectory, to prove the lookup happens against the
+	// resolved root rather than against whatever path it was handed.
+	sub := filepath.Join(repoPath, "services", "signals")
+	if err := os.MkdirAll(sub, 0755); err != nil {
+		t.Fatalf("mkdir subdir: %v", err)
+	}
+
+	_, branch, err := NewGitWorktree(sub, "5635-UI")
+	if err != nil {
+		t.Fatalf("NewGitWorktree() error = %v", err)
+	}
+	if branch != "TASK-5635-UI" {
+		t.Fatalf("branch = %q, want the repository's own prefix and case preserved", branch)
+	}
+
+	// A repository with no entry of its own still gets the global prefix.
+	otherPath := filepath.Join(t.TempDir(), "other")
+	mustRunGit(t, "", "init", otherPath)
+	_, branch, err = NewGitWorktree(otherPath, "Fix-Thing")
+	if err != nil {
+		t.Fatalf("NewGitWorktree() error = %v", err)
+	}
+	if branch != "alexander/fix-thing" {
+		t.Fatalf("branch = %q, want the global prefix and the global case policy", branch)
+	}
+}
+
+// writeAdroitConfig writes a config into the temporary HOME a test is running
+// under, so LoadConfig reads it instead of the developer's own.
+func writeAdroitConfig(t *testing.T, home string, cfg map[string]any) {
+	t.Helper()
+	dir := filepath.Join(home, ".adroit")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatalf("mkdir config dir: %v", err)
+	}
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatalf("marshal config: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), data, 0644); err != nil {
+		t.Fatalf("write config: %v", err)
 	}
 }

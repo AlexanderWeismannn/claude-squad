@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -64,6 +65,10 @@ type RunPane struct {
 	// selected is the instance the cursor is on, which is not necessarily the
 	// one the stack is running for -- saying so is most of this pane's job.
 	selected string
+	// selectedRepo names the repository that instance belongs to, for the empty
+	// state: a stack is defined per repository, so "none configured" is only ever
+	// true of a particular one and the message has to say which.
+	selectedRepo string
 
 	isScrolling bool
 	viewport    viewport.Model
@@ -94,8 +99,9 @@ func (d *RunPane) UpdateContent(instance *session.Instance) error {
 	stack := d.stack
 	if instance != nil {
 		d.selected = instance.Title
+		d.selectedRepo = filepath.Base(filepath.Clean(instance.RepoPath()))
 	} else {
-		d.selected = ""
+		d.selected, d.selectedRepo = "", ""
 	}
 	d.mu.Unlock()
 
@@ -137,7 +143,12 @@ func (d *RunPane) String() string {
 		return d.viewport.View()
 	}
 	if d.stack == nil || !d.stack.Configured() {
-		return d.centred("No dev stack configured.\n\nAdd a \"dev\" block to the Adroit config\nto run this project from a session.")
+		where := "this repository"
+		if d.selectedRepo != "" {
+			where = d.selectedRepo
+		}
+		return d.centred(fmt.Sprintf(
+			"No dev stack configured for %s.\n\nAdd an entry under \"dev_by_repo\"\nin the Adroit config to run it from a session.", where))
 	}
 	if !d.status.Running {
 		hint := "Press d to run the dev stack here."
