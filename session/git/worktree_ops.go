@@ -116,7 +116,24 @@ func (g *GitWorktree) recordBaseCommit() error {
 		return fmt.Errorf("failed to get base commit hash for branch %s: %w", g.branchName, err)
 	}
 	g.baseCommitSHA = strings.TrimSpace(output)
+	g.recordBaseBranch()
 	return nil
+}
+
+// recordBaseBranch stores the name of the branch the repository was on when the
+// session was created. The name is what survives the branch moving: the commit
+// alone cannot tell resolveDiffBase whether master has since advanced past it.
+// A detached checkout has no name to record, and leaves this empty.
+func (g *GitWorktree) recordBaseBranch() {
+	output, err := g.runGitCommand(g.repoPath, "rev-parse", "--abbrev-ref", "HEAD")
+	if err != nil {
+		return
+	}
+	name := strings.TrimSpace(output)
+	if name == "" || name == "HEAD" {
+		return
+	}
+	g.baseBranch = name
 }
 
 // setupNewWorktree creates a new worktree from HEAD
@@ -129,6 +146,11 @@ func (g *GitWorktree) setupNewWorktree() error {
 	// Clean up any existing branch using git CLI (much faster than go-git PlainOpen)
 	_, _ = g.runGitCommand(g.repoPath, "branch", "-D", g.branchName) // Ignore error if branch doesn't exist
 
+	// Before HEAD is read, not after: HEAD is the commit this branch is cut
+	// from, and the point of the sync is that it should be the current tip of the
+	// default branch rather than wherever the checkout was last left.
+	g.syncBaseBranch()
+
 	output, err := g.runGitCommand(g.repoPath, "rev-parse", "HEAD")
 	if err != nil {
 		if strings.Contains(err.Error(), "fatal: ambiguous argument 'HEAD'") ||
@@ -140,6 +162,7 @@ func (g *GitWorktree) setupNewWorktree() error {
 	}
 	headCommit := strings.TrimSpace(string(output))
 	g.baseCommitSHA = headCommit
+	g.recordBaseBranch()
 
 	// Create a new worktree from the HEAD commit
 	// Otherwise, we'll inherit uncommitted changes from the previous worktree.

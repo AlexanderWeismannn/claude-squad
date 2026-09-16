@@ -130,6 +130,28 @@ off:
 { "upstream_status": false }
 ```
 
+#### Starting from a current base
+
+A new session's branch is cut from wherever the main checkout is sitting, which
+is only ever as fresh as the last time you pulled — so a session started on a
+week-old `master` begins a week behind, and nothing says so until it surfaces as
+a rebase, a conflict, or a CI run against a base that has moved. Before cutting
+the branch, Adroit brings the repository's default branch up to date.
+
+It is deliberately narrow. Only the **default** branch: a checkout parked on a
+feature branch is parked there on purpose, and a session cut from it branches
+from where you left it. Only a **fast-forward**: a default branch carrying local
+commits, or with an uncommitted change in the way, is left exactly as it is. And
+never fatal — offline, no remote or no upstream, and the session starts from the
+current commit as it always did.
+
+Switch it off on a metered connection, or where the default branch is held back
+on purpose:
+
+```json
+{ "sync_base_branch": false }
+```
+
 #### Themes
 
 `adroit theme` lists the built-in themes and `adroit theme use <name>` installs one.

@@ -260,3 +260,140 @@ func TestApplyBranchPrefixDoesNotDoubleUp(t *testing.T) {
 		}
 	}
 }
+
+// syncRepo builds a repository with an origin whose default branch has moved on
+// since the checkout last pulled: origin/master carries a second commit, the
+// local master does not, and the local branch tracks it. Returns the checkout
+// path and the SHA origin/master points at.
+func syncRepo(t *testing.T) (repoPath, remoteHead string) {
+	t.Helper()
+
+	root := t.TempDir()
+	origin := filepath.Join(root, "origin")
+	upstream := filepath.Join(root, "upstream")
+	repoPath = filepath.Join(root, "repo")
+
+	mustRunGit(t, "", "init", "--bare", "--initial-branch=master", origin)
+
+	// A second working clone is what advances origin; pushing from the checkout
+	// under test would leave its own master already up to date.
+	mustRunGit(t, "", "clone", origin, upstream)
+	mustRunGit(t, upstream, "config", "user.name", "Test User")
+	mustRunGit(t, upstream, "config", "user.email", "test@example.com")
+	if err := os.WriteFile(filepath.Join(upstream, "README.md"), []byte("hello\n"), 0644); err != nil {
+		t.Fatalf("write README: %v", err)
+	}
+	mustRunGit(t, upstream, "add", "README.md")
+	mustRunGit(t, upstream, "commit", "-m", "initial")
+	mustRunGit(t, upstream, "push", "origin", "master")
+
+	mustRunGit(t, "", "clone", origin, repoPath)
+	mustRunGit(t, repoPath, "config", "user.name", "Test User")
+	mustRunGit(t, repoPath, "config", "user.email", "test@example.com")
+
+	if err := os.WriteFile(filepath.Join(upstream, "NEWER.md"), []byte("newer\n"), 0644); err != nil {
+		t.Fatalf("write NEWER: %v", err)
+	}
+	mustRunGit(t, upstream, "add", "NEWER.md")
+	mustRunGit(t, upstream, "commit", "-m", "advance master")
+	mustRunGit(t, upstream, "push", "origin", "master")
+
+	return repoPath, strings.TrimSpace(mustRunGit(t, upstream, "rev-parse", "HEAD"))
+}
+
+// withTempHome points HOME at a temp directory so config.LoadConfig and the
+// worktree directory do not touch the developer's real ~/.adroit.
+func withTempHome(t *testing.T) string {
+	t.Helper()
+
+	tempHome := t.TempDir()
+	original := os.Getenv("HOME")
+	if err := os.Setenv("HOME", tempHome); err != nil {
+		t.Fatalf("set HOME: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Setenv("HOME", original) })
+	return tempHome
+}
+
+// A session cut from a master nobody has pulled in a week starts a week behind,
+// and nothing on screen says so -- the cost shows up later as a rebase, a
+// conflict, or a CI run against a base that has moved.
+func TestSetupNewWorktreeFastForwardsTheDefaultBranchFirst(t *testing.T) {
+	tempHome := withTempHome(t)
+	repoPath, remoteHead := syncRepo(t)
+
+	g := &GitWorktree{
+		repoPath:     repoPath,
+		worktreePath: filepath.Join(tempHome, ".adroit", "worktrees", "feature-sync"),
+		branchName:   "feature/sync",
+	}
+	if err := g.Setup(); err != nil {
+		t.Fatalf("Setup() error = %v", err)
+	}
+
+	if got := strings.TrimSpace(mustRunGit(t, repoPath, "rev-parse", "master")); got != remoteHead {
+		t.Fatalf("master = %s, want it fast-forwarded to origin/master %s", got, remoteHead)
+	}
+	if g.baseCommitSHA != remoteHead {
+		t.Fatalf("baseCommitSHA = %s, want the new branch cut from %s", g.baseCommitSHA, remoteHead)
+	}
+	if _, err := os.Stat(filepath.Join(g.worktreePath, "NEWER.md")); err != nil {
+		t.Fatalf("the worktree should carry the commit master was behind: %v", err)
+	}
+}
+
+// A checkout parked on a feature branch is parked there on purpose. Nothing is
+// fetched or moved, and the session branches from where the user left it.
+func TestSetupNewWorktreeLeavesANonDefaultBranchAlone(t *testing.T) {
+	tempHome := withTempHome(t)
+	repoPath, remoteHead := syncRepo(t)
+
+	mustRunGit(t, repoPath, "checkout", "-b", "parked")
+	parkedHead := strings.TrimSpace(mustRunGit(t, repoPath, "rev-parse", "HEAD"))
+	if parkedHead == remoteHead {
+		t.Fatal("the checkout is meant to start behind origin/master")
+	}
+
+	g := &GitWorktree{
+		repoPath:     repoPath,
+		worktreePath: filepath.Join(tempHome, ".adroit", "worktrees", "feature-parked"),
+		branchName:   "feature/parked",
+	}
+	if err := g.Setup(); err != nil {
+		t.Fatalf("Setup() error = %v", err)
+	}
+
+	if g.baseCommitSHA != parkedHead {
+		t.Fatalf("baseCommitSHA = %s, want the parked branch's own head %s", g.baseCommitSHA, parkedHead)
+	}
+}
+
+// Local commits on the default branch outrank the convenience: fast-forwarding
+// is impossible and merging or resetting is not a decision to make silently.
+func TestSetupNewWorktreeDoesNotTouchADivergedDefaultBranch(t *testing.T) {
+	tempHome := withTempHome(t)
+	repoPath, remoteHead := syncRepo(t)
+
+	if err := os.WriteFile(filepath.Join(repoPath, "LOCAL.md"), []byte("local\n"), 0644); err != nil {
+		t.Fatalf("write LOCAL: %v", err)
+	}
+	mustRunGit(t, repoPath, "add", "LOCAL.md")
+	mustRunGit(t, repoPath, "commit", "-m", "local only")
+	divergedHead := strings.TrimSpace(mustRunGit(t, repoPath, "rev-parse", "HEAD"))
+
+	g := &GitWorktree{
+		repoPath:     repoPath,
+		worktreePath: filepath.Join(tempHome, ".adroit", "worktrees", "feature-diverged"),
+		branchName:   "feature/diverged",
+	}
+	if err := g.Setup(); err != nil {
+		t.Fatalf("Setup() error = %v", err)
+	}
+
+	if got := strings.TrimSpace(mustRunGit(t, repoPath, "rev-parse", "master")); got != divergedHead {
+		t.Fatalf("master = %s, want it left at the diverged commit %s", got, divergedHead)
+	}
+	if g.baseCommitSHA == remoteHead {
+		t.Fatal("the session must branch from the local master, not from origin/master")
+	}
+}

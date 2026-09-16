@@ -68,6 +68,12 @@ type Config struct {
 	// on a metered or offline connection: it is the one feature here that fetches
 	// from the network on a timer.
 	UpstreamStatus *bool `json:"upstream_status,omitempty"`
+	// SyncBaseBranch fast-forwards the repository's default branch to its
+	// upstream before a new session branches off it, so a session started on a
+	// stale master does not begin its life behind. Nil means enabled, for the
+	// same upgrade reason as GitHubCIStatus. Switch it off on a metered or
+	// offline connection, or where the default branch is deliberately held back.
+	SyncBaseBranch *bool `json:"sync_base_branch,omitempty"`
 	// Dev describes the development stack a session can run. Nil disables the
 	// feature: there is no sensible default command for an arbitrary repository,
 	// and guessing one would run something unexpected in the worktree.
@@ -144,6 +150,12 @@ func (c *Config) CIStatusEnabled() bool {
 // branch should be tracked and shown.
 func (c *Config) UpstreamStatusEnabled() bool {
 	return c.UpstreamStatus == nil || *c.UpstreamStatus
+}
+
+// SyncBaseBranchEnabled reports whether the default branch should be brought up
+// to date before a new session's branch is cut from it.
+func (c *Config) SyncBaseBranchEnabled() bool {
+	return c.SyncBaseBranch == nil || *c.SyncBaseBranch
 }
 
 // GetProgram returns the program to run. If Profiles is non-empty and
