@@ -14,6 +14,10 @@ import (
 var previewPaneStyle, previewFooterStyle, pausedNoticeStyle lipgloss.Style
 var hintKeyStyle, hintDescStyle lipgloss.Style
 
+// hintKeyColumn is the width of the key column in the new-session hint: wide
+// enough for "enter" plus the gap separating it from its description.
+const hintKeyColumn = 8
+
 func init() { theme.OnChange(applyPreviewTheme) }
 
 func applyPreviewTheme() {
@@ -73,22 +77,40 @@ func (p *PreviewPane) SetSize(width, maxHeight int) {
 // on a fresh branch, and that an existing branch can be chosen instead. The
 // second was reachable only via N, and nothing anywhere said so.
 //
-// Joined left so the keys line up as a block; the caller centres the block as a
-// whole.
+// Every line is padded out to the width of the widest with U+2800 BRAILLE
+// PATTERN BLANK rather than with spaces, for the reason given on FallBackText
+// and one more: the pane centres this block by centring each of its lines, and
+// String() strips leading and trailing SPACES first, so that a long paused
+// notice cannot pad the mark above it into wrapping. Space padding therefore
+// never survived to the centring step, and each row came out centred on its own
+// width -- three keys down a staircase rather than a column. U+2800 is not a
+// space, so it survives, and the rows centre together as one block.
 func newInstanceHint() string {
 	key, desc := hintKeyStyle, hintDescStyle
 
 	row := func(k, d string) string {
-		return lipgloss.JoinHorizontal(lipgloss.Left, key.Width(8).Render(k), desc.Render(d))
+		return lipgloss.JoinHorizontal(lipgloss.Left, key.Width(hintKeyColumn).Render(k), desc.Render(d))
 	}
 
-	return lipgloss.JoinVertical(lipgloss.Left,
+	lines := []string{
 		desc.Render("Name the new session — or press tab to pick a branch:"),
 		"",
 		row("enter", "start it on a new branch"),
 		row("tab", "pick a branch, or none — just run here"),
 		row("esc", "cancel"),
-	)
+	}
+
+	width := 0
+	for _, line := range lines {
+		if w := lipgloss.Width(line); w > width {
+			width = w
+		}
+	}
+	for i, line := range lines {
+		lines[i] += strings.Repeat(BlankCell, width-lipgloss.Width(line))
+	}
+
+	return strings.Join(lines, "\n")
 }
 
 // setFallbackState sets the preview state with fallback text and a message

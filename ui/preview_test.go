@@ -605,3 +605,50 @@ func TestTheSplashDropsItsMarkInAPaneTooNarrowForIt(t *testing.T) {
 	require.Contains(t, wide, "\u2800", "at its own width the mark is drawn")
 	require.Contains(t, wide, message)
 }
+
+// The pane centres its fallback text by centring each LINE, and strips leading
+// and trailing spaces first so a long paused notice cannot pad the mark above it
+// into wrapping. Space padding therefore never reached the centring step, and
+// each hint row was centred on its own width -- three keys down a staircase
+// instead of a column, with the longest row sticking out furthest left.
+func TestNewSessionHintKeysLineUpInAColumn(t *testing.T) {
+	log.Initialize(false)
+	defer log.Close()
+
+	instance, err := session.NewInstance(session.InstanceOptions{
+		Title:   "unnamed-session",
+		Path:    t.TempDir(),
+		Program: "claude",
+	})
+	require.NoError(t, err)
+	require.False(t, instance.Started(), "the hint is what an unstarted session shows")
+
+	p := NewPreviewPane()
+	p.SetSize(80, 24)
+	p.ApplyCapture(instance, "")
+
+	var keyColumns []int
+	var widths []int
+	for _, line := range strings.Split(p.String(), "\n") {
+		plain := stripANSI(line)
+		var key string
+		switch {
+		case strings.Contains(plain, "start it on a new branch"):
+			key = "enter"
+		case strings.Contains(plain, "just run here"):
+			key = "tab"
+		case strings.Contains(plain, "cancel"):
+			key = "esc"
+		default:
+			continue
+		}
+		keyColumns = append(keyColumns, lipgloss.Width(plain[:strings.Index(plain, key)]))
+		widths = append(widths, lipgloss.Width(strings.TrimRight(plain, " ")))
+	}
+
+	require.Len(t, keyColumns, 3, "all three hint rows should be on screen")
+	require.Equal(t, []int{keyColumns[0], keyColumns[0], keyColumns[0]}, keyColumns,
+		"every key should start in the same column")
+	require.Equal(t, []int{widths[0], widths[0], widths[0]}, widths,
+		"the rows are one block, so they should be padded to a common width before centring")
+}

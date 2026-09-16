@@ -2,6 +2,12 @@ package ui
 
 import "github.com/charmbracelet/lipgloss"
 
+// BlankCell is U+2800 BRAILLE PATTERN BLANK: a cell that takes up width but is
+// not a space, and so survives the whitespace trim the preview pane applies
+// before it centres. Pad with it any block whose lines must stay aligned with
+// one another once centred -- see FallBackText and newInstanceHint.
+const BlankCell = "⠀"
+
 // FallBackText is the splash shown in a pane when there is no session output to
 // show. The Adroit symbol -- the threaded lowercase a -- rendered from
 // assets/adroit-symbol.svg.
