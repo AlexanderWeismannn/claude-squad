@@ -39,11 +39,14 @@ type InstanceData struct {
 
 // GitWorktreeData represents the serializable data of a GitWorktree
 type GitWorktreeData struct {
-	RepoPath         string `json:"repo_path"`
-	WorktreePath     string `json:"worktree_path"`
-	SessionName      string `json:"session_name"`
-	BranchName       string `json:"branch_name"`
-	BaseCommitSHA    string `json:"base_commit_sha"`
+	RepoPath      string `json:"repo_path"`
+	WorktreePath  string `json:"worktree_path"`
+	SessionName   string `json:"session_name"`
+	BranchName    string `json:"branch_name"`
+	BaseCommitSHA string `json:"base_commit_sha"`
+	// BaseBranch is the branch the session forked from. Absent from a state file
+	// written by an older build, where diff bases were frozen to BaseCommitSHA.
+	BaseBranch       string `json:"base_branch,omitempty"`
 	IsExistingBranch bool   `json:"is_existing_branch"`
 }
 

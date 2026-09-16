@@ -192,6 +192,7 @@ func (i *Instance) ToInstanceData() InstanceData {
 			SessionName:      i.Title,
 			BranchName:       i.gitWorktree.GetBranchName(),
 			BaseCommitSHA:    i.gitWorktree.GetBaseCommitSHA(),
+			BaseBranch:       i.gitWorktree.GetBaseBranch(),
 			IsExistingBranch: i.gitWorktree.IsExistingBranch(),
 		}
 	}
@@ -243,6 +244,7 @@ func FromInstanceData(data InstanceData) (*Instance, error) {
 			data.Worktree.SessionName,
 			data.Worktree.BranchName,
 			data.Worktree.BaseCommitSHA,
+			data.Worktree.BaseBranch,
 			data.Worktree.IsExistingBranch,
 		)
 	}

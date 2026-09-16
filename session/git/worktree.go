@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -30,18 +31,30 @@ type GitWorktree struct {
 	branchName string
 	// Base commit hash for the worktree
 	baseCommitSHA string
+	// baseBranch is the branch the session forked from, recorded by name rather
+	// than by commit so the fork point can be re-derived after the branch is
+	// rebased or the base branch moves on. Empty for a session created by an
+	// older build, or from a detached checkout, in which case resolveDiffBase
+	// falls back to the repository's default branch.
+	baseBranch string
+	// resolvedBase caches what resolveDiffBase last worked out, and baseMu
+	// guards it: diffs are computed off the main event loop.
+	resolvedBase   string
+	resolvedBaseAt time.Time
+	baseMu         sync.Mutex
 	// isExistingBranch is true if the branch existed before the session was created.
 	// When true, the branch will not be deleted on cleanup.
 	isExistingBranch bool
 }
 
-func NewGitWorktreeFromStorage(repoPath string, worktreePath string, sessionName string, branchName string, baseCommitSHA string, isExistingBranch bool) *GitWorktree {
+func NewGitWorktreeFromStorage(repoPath string, worktreePath string, sessionName string, branchName string, baseCommitSHA string, baseBranch string, isExistingBranch bool) *GitWorktree {
 	return &GitWorktree{
 		repoPath:         repoPath,
 		worktreePath:     worktreePath,
 		sessionName:      sessionName,
 		branchName:       branchName,
 		baseCommitSHA:    baseCommitSHA,
+		baseBranch:       baseBranch,
 		isExistingBranch: isExistingBranch,
 	}
 }
@@ -166,4 +179,9 @@ func (g *GitWorktree) GetRepoName() string {
 // GetBaseCommitSHA returns the base commit SHA for the worktree
 func (g *GitWorktree) GetBaseCommitSHA() string {
 	return g.baseCommitSHA
+}
+
+// GetBaseBranch returns the branch the session forked from, if it was recorded.
+func (g *GitWorktree) GetBaseBranch() string {
+	return g.baseBranch
 }

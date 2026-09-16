@@ -1,9 +1,17 @@
 package git
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
+	"time"
 )
+
+// diffBaseMaxAge is how long a resolved diff base is trusted before it is
+// recomputed. Resolving costs a handful of `git merge-base` invocations, and the
+// answer only moves when the branch is rebased or the base branch is fetched --
+// both far rarer than the 4s tick that asks for the counts.
+const diffBaseMaxAge = 30 * time.Second
 
 // DiffStats holds statistics about the changes in a diff
 type DiffStats struct {
@@ -33,7 +41,13 @@ func (g *GitWorktree) Diff() *DiffStats {
 		return stats
 	}
 
-	content, err := g.runGitCommand(g.worktreePath, "--no-pager", "diff", g.GetBaseCommitSHA())
+	base, err := g.resolveDiffBase()
+	if err != nil {
+		stats.Error = err
+		return stats
+	}
+
+	content, err := g.runGitCommand(g.worktreePath, "--no-pager", "diff", base)
 	if err != nil {
 		stats.Error = err
 		return stats
@@ -72,7 +86,13 @@ func (g *GitWorktree) DiffNumstat(stageUntracked bool) *DiffStats {
 		}
 	}
 
-	out, err := g.runGitCommand(g.worktreePath, "--no-pager", "diff", "--numstat", g.GetBaseCommitSHA())
+	base, err := g.resolveDiffBase()
+	if err != nil {
+		stats.Error = err
+		return stats
+	}
+
+	out, err := g.runGitCommand(g.worktreePath, "--no-pager", "diff", "--numstat", base)
 	if err != nil {
 		stats.Error = err
 		return stats
@@ -103,4 +123,110 @@ func parseNumstat(out string) (added int, removed int) {
 		removed += r
 	}
 	return added, removed
+}
+
+// resolveDiffBase returns the commit a session's work should be measured from.
+//
+// The recorded baseCommitSHA is a snapshot of whatever the repository's checkout
+// happened to point at when the session was created, and it is frozen there for
+// the life of the session. Two ordinary things make it the wrong place to
+// measure from, and both inflate the counts by everything that landed on the
+// base branch in between:
+//
+//   - the repository's local base branch was already behind its remote at
+//     creation, so the worktree started from a fork point newer than the SHA;
+//   - the session rebased onto, or merged in, a newer base branch, folding
+//     other people's commits into the range.
+//
+// Measured on this machine: a branch carrying 7 commits of its own reported
+// +80350/-13203 because the local master it was diffed against was 47 merged
+// PRs behind origin/master.
+//
+// So the base is derived instead: take the merge-base of the worktree against
+// each plausible base ref, and keep the newest of those and the recorded SHA.
+// "Newest" is what makes this safe -- the recorded SHA is always a candidate and
+// every candidate is an ancestor of HEAD, so the resolved base can only move
+// forward. This never counts more than the old behaviour did, only less.
+func (g *GitWorktree) resolveDiffBase() (string, error) {
+	g.baseMu.Lock()
+	defer g.baseMu.Unlock()
+
+	if g.resolvedBase != "" && time.Since(g.resolvedBaseAt) < diffBaseMaxAge {
+		return g.resolvedBase, nil
+	}
+
+	best := strings.TrimSpace(g.baseCommitSHA)
+	for _, ref := range g.baseRefCandidates() {
+		out, err := g.runGitCommand(g.worktreePath, "merge-base", "HEAD", ref)
+		if err != nil {
+			continue
+		}
+		mb := strings.TrimSpace(out)
+		if mb == "" {
+			continue
+		}
+		if best == "" || g.isAncestor(best, mb) {
+			best = mb
+		}
+	}
+
+	if best == "" {
+		// Kept verbatim: both the daemon and the list treat this phrasing as the
+		// "not set up yet" case rather than something to warn about.
+		return "", fmt.Errorf("base commit SHA not set")
+	}
+
+	g.resolvedBase = best
+	g.resolvedBaseAt = time.Now()
+	return best, nil
+}
+
+// baseRefCandidates lists the refs the session's fork point might be measured
+// against, best guess first. The branch recorded at creation wins; the remote
+// spelling of a branch is preferred over the local one, since a local base
+// branch is exactly the thing that goes stale. Only refs that actually resolve
+// are returned, so a repository with no `origin` costs nothing.
+func (g *GitWorktree) baseRefCandidates() []string {
+	ordered := make([]string, 0, 8)
+	seen := make(map[string]bool, 8)
+	add := func(ref string) {
+		if ref == "" || seen[ref] {
+			return
+		}
+		seen[ref] = true
+		ordered = append(ordered, ref)
+	}
+
+	if g.baseBranch != "" {
+		add("origin/" + g.baseBranch)
+		add(g.baseBranch)
+	}
+	// The repository's own idea of its default branch, when origin/HEAD is set.
+	if out, err := g.runGitCommand(g.worktreePath, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"); err == nil {
+		add(strings.TrimSpace(out))
+	}
+	for _, ref := range []string{"origin/main", "origin/master", "main", "master"} {
+		add(ref)
+	}
+
+	live := ordered[:0]
+	for _, ref := range ordered {
+		if _, err := g.runGitCommand(g.worktreePath, "rev-parse", "--verify", "--quiet", ref+"^{commit}"); err == nil {
+			live = append(live, ref)
+		}
+	}
+	return live
+}
+
+// isAncestor reports whether older is an ancestor of newer. `merge-base
+// --is-ancestor` exits non-zero for "no", which runGitCommand surfaces as an
+// error, so a genuine failure (a missing object, say) is indistinguishable from
+// a false -- and answering "no" is the conservative reading either way: it
+// leaves the base where it is rather than moving it forward on a bad answer.
+func (g *GitWorktree) isAncestor(older, newer string) bool {
+	if older == newer {
+		return false
+	}
+	_, err := g.runGitCommand(g.worktreePath, "merge-base", "--is-ancestor", older, newer)
+	return err == nil
 }
