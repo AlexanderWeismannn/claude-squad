@@ -2,7 +2,6 @@ package dev
 
 import (
 	"fmt"
-	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -72,48 +71,22 @@ func descendants(roots []int) []int {
 	return out
 }
 
-// childMap reads every process's parent once, rather than shelling out per pid.
+// childMap inverts the system's parent table into parent -> children. Read once
+// per teardown rather than per pid: how it is read at all is procinfo.go's
+// problem, and without it the tree collapses to the pane leaders, which is the
+// pre-tree behaviour and leaves detached children holding ports.
 func childMap() map[int][]int {
-	entries, err := os.ReadDir("/proc")
-	if err != nil {
-		log.WarningLog.Printf("dev stack: cannot read /proc, process tree unavailable: %v", err)
+	parents := processParents()
+	if len(parents) == 0 {
 		return nil
 	}
-	children := make(map[int][]int, len(entries))
-	for _, e := range entries {
-		pid, convErr := strconv.Atoi(e.Name())
-		if convErr != nil {
-			continue
-		}
-		if ppid := parentOf(pid); ppid > 0 {
+	children := make(map[int][]int, len(parents))
+	for pid, ppid := range parents {
+		if ppid > 0 {
 			children[ppid] = append(children[ppid], pid)
 		}
 	}
 	return children
-}
-
-// parentOf reads a process's parent pid, or 0 if it cannot be determined.
-func parentOf(pid int) int {
-	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-	if err != nil {
-		return 0
-	}
-	// Field 2 (comm) is parenthesised and may itself contain spaces and
-	// parentheses, so the line cannot be split before the LAST closing paren.
-	end := strings.LastIndex(string(data), ") ")
-	if end < 0 {
-		return 0
-	}
-	fields := strings.Fields(string(data)[end+2:])
-	// After "comm) " the fields are state, ppid, pgrp, ...
-	if len(fields) < 2 {
-		return 0
-	}
-	ppid, err := strconv.Atoi(fields[1])
-	if err != nil {
-		return 0
-	}
-	return ppid
 }
 
 // panePIDs lists the leader process of every pane in the session.
@@ -162,11 +135,5 @@ func anyAlive(pids []int) bool {
 }
 
 func countAlive(pids []int) int {
-	n := 0
-	for _, pid := range pids {
-		if _, err := os.Stat(fmt.Sprintf("/proc/%d", pid)); err == nil {
-			n++
-		}
-	}
-	return n
+	return len(livePIDs(pids))
 }

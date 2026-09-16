@@ -20,6 +20,13 @@ It is a fork of [claude-squad](https://github.com/smtg-ai/claude-squad), which c
 - [gh](https://cli.github.com/) — for CI status and pull-request actions
 - [Go](https://go.dev/dl/) 1.23 or newer, to build
 
+Linux (including WSL) and macOS. tmux is the session model, so native Windows is
+out; use WSL there. The dev stack needs to see the system's processes and
+listening sockets — `ss` or `lsof`, and `ps` — which it finds through `/proc` on
+Linux and through `lsof`/`ps` on macOS. Without any of them the readiness lamps
+still work; only `own_cwd` (which check owns a port) degrades to "owner not
+resolved".
+
 ### Installation
 
 Adroit is built from source. There are no published releases, and the upstream

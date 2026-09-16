@@ -331,52 +331,46 @@ func isolateSession(t *testing.T) {
 
 // Both own_cwd checks in a poll ask the same system-wide question, and a
 // listener's pid does not change while it holds the port. Without the cache each
-// check spawned its own `ss` -- two per poll, twice a second -- to parse the
+// check spawned its own scan -- two per poll, twice a second -- to parse the
 // same table twice.
 func TestListenersCachesTheListing(t *testing.T) {
-	ssOnce.Do(func() {
-		path, err := exec.LookPath("ss")
-		if err != nil {
-			t.Skip("ss not on PATH")
-		}
-		ssPath = path
-	})
-	if ssMissing {
-		t.Skip("ss not on PATH")
-	}
-	t.Cleanup(func() {
-		lsnMu.Lock()
-		lsnTable, lsnAt = "", time.Time{}
-		lsnMu.Unlock()
-	})
+	resetListenerCache(t)
 
-	first, err := listeners(true)
-	require.NoError(t, err)
-	require.NotEmpty(t, first)
+	_, _, err := listenerPIDs("1", true)
+	if err != nil {
+		t.Skipf("no way to list listeners here: %v", err)
+	}
 	at := lsnAt
 
-	_, err = listeners(false)
+	_, _, err = listenerPIDs("1", false)
 	require.NoError(t, err)
-	require.Equal(t, at, lsnAt, "a second read inside the TTL must not re-run ss")
+	require.Equal(t, at, lsnAt, "a second read inside the TTL must not re-run the scan")
 
-	_, err = listeners(true)
+	_, _, err = listenerPIDs("1", true)
 	require.NoError(t, err)
 	require.True(t, lsnAt.After(at), "a forced read refreshes")
+}
+
+// resetListenerCache empties the shared listing so a test starts from a known
+// state and leaves nothing behind for the next one.
+func resetListenerCache(t *testing.T) {
+	t.Helper()
+	clear := func() {
+		lsnMu.Lock()
+		lsnTable, lsnErr, lsnAt = nil, nil, time.Time{}
+		lsnMu.Unlock()
+	}
+	clear()
+	t.Cleanup(clear)
 }
 
 // A port that answers a dial but is missing from the listing means the listing
 // is stale -- a server that has only just bound it -- and reporting "owner not
 // resolved" for two seconds would flag a healthy stack as pending.
 func TestPortOwnerCwdRefreshesAStaleListing(t *testing.T) {
-	ssOnce.Do(func() {
-		path, err := exec.LookPath("ss")
-		if err != nil {
-			t.Skip("ss not on PATH")
-		}
-		ssPath = path
-	})
-	if ssMissing {
-		t.Skip("ss not on PATH")
+	resetListenerCache(t)
+	if _, _, err := listenerPIDs("1", true); err != nil {
+		t.Skipf("no way to list listeners here: %v", err)
 	}
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -385,13 +379,8 @@ func TestPortOwnerCwdRefreshesAStaleListing(t *testing.T) {
 
 	// Prime the cache with a listing taken before the port existed.
 	lsnMu.Lock()
-	lsnTable, lsnAt = "nothing here\n", time.Now()
+	lsnTable, lsnErr, lsnAt = map[string][]int{}, nil, time.Now()
 	lsnMu.Unlock()
-	t.Cleanup(func() {
-		lsnMu.Lock()
-		lsnTable, lsnAt = "", time.Time{}
-		lsnMu.Unlock()
-	})
 
 	owner, err := portOwnerCwd(ln.Addr().String())
 	require.NoError(t, err)
